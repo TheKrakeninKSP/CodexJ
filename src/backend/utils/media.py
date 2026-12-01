@@ -12,12 +12,15 @@ from backend.database.querying import (
     create_media,
     delete_media_by_id,
     get_entries_for_user,
+    get_entry_draft_media_refs_for_user,
     get_entry_version_media_refs_for_user,
+    get_media_by_id,
     get_media_by_user_id,
 )
 from backend.database.structural import MediaModel
 from backend.models.media import MediaOut
 from backend.type_defs import MediaStatus, MediaType, id_type
+from backend.utils.entry_utils import extract_media_refs
 
 
 def build_media_url(user_id: id_type, stored_filename: str) -> str:
@@ -28,6 +31,19 @@ def build_media_url(user_id: id_type, stored_filename: str) -> str:
     host/port when self-hosted as a headless server.
     """
     return f"/media/{user_id}/{stored_filename}"
+
+
+def entry_media_refs(user_id: id_type, body, audio_media_id: id_type | None) -> list[str]:
+    """Media URLs an entry state references: those embedded in its body plus
+    its background audio (so Trim Media keeps that file too)."""
+    refs = list(extract_media_refs(body))
+    if audio_media_id:
+        audio_media = get_media_by_id(audio_media_id)
+        if audio_media:
+            audio_url = build_media_url(user_id, audio_media.stored_filename)
+            if audio_url not in refs:
+                refs.append(audio_url)
+    return refs
 
 
 def build_media_out(media: MediaModel, user_id: id_type) -> MediaOut:
@@ -109,13 +125,14 @@ def delete_media_file(user_id: id_type, stored_filename: str) -> None:
 
 
 async def trim_unreferenced_media_for_user(user_id: id_type) -> dict:
-    """Delete media records/files that no entry (live or binned) and no saved
-    entry version references."""
+    """Delete media records/files that no entry (live or binned), uncommitted
+    draft or saved entry version references."""
     referenced_media_filenames: set[str] = set()
     entries = get_entries_for_user(user_id)
     entries += get_entries_for_user(user_id, deleted=True)
     refs_json = [entry.media_refs for entry in entries]
     refs_json += get_entry_version_media_refs_for_user(user_id)
+    refs_json += get_entry_draft_media_refs_for_user(user_id)
     for media_refs_json in refs_json:
         media_refs = json.loads(media_refs_json or "[]")
         for media_ref in media_refs:

@@ -6,7 +6,7 @@ from typing import Any, List, Optional
 from pydantic import BaseModel, Field
 
 from backend.constants import APP_VERSION
-from backend.models.entry import Entry
+from backend.models.entry import Entry, EntryTheme, MetadataField
 from backend.models.journal import Journal
 from backend.models.media import Media
 from backend.models.tag import Tag
@@ -86,7 +86,8 @@ class DumpEntry(Entry):
 
 
 class DumpEntryVersion(BaseModel):
-    """A saved snapshot of an entry (body, tags, media refs)."""
+    """A saved snapshot of an entry. The fields after media_refs are absent
+    from older dumps (and NULL on versions recorded before they existed)."""
 
     id: str
     entry_id: str
@@ -94,6 +95,11 @@ class DumpEntryVersion(BaseModel):
     body: Any = ""
     tags: list[str] = Field(default_factory=list)
     media_refs: list[str] = Field(default_factory=list)
+    name: Optional[str] = None
+    custom_metadata: Optional[list[MetadataField]] = None
+    theme: Optional[EntryTheme] = None
+    date_created: Optional[datetime] = None
+    timezone: Optional[str] = None
 
 
 class DumpTag(Tag):

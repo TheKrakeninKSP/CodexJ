@@ -1,6 +1,101 @@
-import type { MetadataField } from '../services/api'
+import type { Entry, EntryTheme, EntryVersion, MetadataField } from '../services/api'
 
 export const TRACK_VERSIONS_KEY = 'track-versions'
+
+// ── Full snapshots ────────────────────────────────────────────────────────────
+// Versions now record the whole entry (name, metadata, theme, date, timezone).
+// Ones recorded before that only have body, tags and media; their other fields
+// are null, meaning "not recorded" - never compared or shown as changes.
+
+/** Whether the version records every field (custom_metadata is always a list then). */
+export function versionHasFullSnapshot(version: EntryVersion): boolean {
+  return Array.isArray(version.custom_metadata)
+}
+
+/** The entry as it was at `version`, for replaying it in the reader. Fields an
+ *  older version didn't record come from the current entry. */
+export function versionAsEntry(current: Entry, version: EntryVersion): Entry {
+  const full = versionHasFullSnapshot(version)
+  return {
+    ...current,
+    body: version.body as string,
+    tags: version.tags,
+    media_refs: version.media_refs,
+    ...(full && {
+      name: version.name ?? '',
+      custom_metadata: version.custom_metadata ?? [],
+      theme: version.theme ?? null,
+      date_created: version.date_created ?? current.date_created,
+      timezone: version.timezone ?? current.timezone,
+    }),
+  }
+}
+
+export type VersionChange =
+  | { kind: 'name'; from: string; to: string }
+  | { kind: 'tags'; added: string[]; removed: string[] }
+  | { kind: 'color'; label: string; from: string | null; to: string | null }
+  | { kind: 'audio'; change: 'added' | 'removed' | 'changed' }
+  | { kind: 'audioStart'; from: number | null; to: number | null }
+  | { kind: 'metadata'; added: string[]; removed: string[]; changed: string[] }
+  | { kind: 'date'; from: string | null; to: string | null }
+
+function themeOf(version: EntryVersion): EntryTheme {
+  return version.theme ?? {}
+}
+
+/** What changed from `prev` to `version`, beyond the body text and media (shown
+ *  separately). Only fields both versions recorded are compared. */
+export function describeVersionChanges(
+  version: EntryVersion,
+  prev: EntryVersion | null,
+): VersionChange[] {
+  if (!prev) return []
+  const changes: VersionChange[] = []
+
+  const addedTags = version.tags.filter((t) => !prev.tags.includes(t))
+  const removedTags = prev.tags.filter((t) => !version.tags.includes(t))
+  if (addedTags.length || removedTags.length) {
+    changes.push({ kind: 'tags', added: addedTags, removed: removedTags })
+  }
+
+  if (!versionHasFullSnapshot(version) || !versionHasFullSnapshot(prev)) return changes
+
+  if ((version.name ?? '') !== (prev.name ?? '')) {
+    changes.push({ kind: 'name', from: prev.name ?? '', to: version.name ?? '' })
+  }
+
+  const [now, before] = [themeOf(version), themeOf(prev)]
+  if ((now.bg_color ?? null) !== (before.bg_color ?? null)) {
+    changes.push({ kind: 'color', label: 'Background', from: before.bg_color ?? null, to: now.bg_color ?? null })
+  }
+  if ((now.font_color ?? null) !== (before.font_color ?? null)) {
+    changes.push({ kind: 'color', label: 'Text colour', from: before.font_color ?? null, to: now.font_color ?? null })
+  }
+  if ((now.audio ?? null) !== (before.audio ?? null)) {
+    changes.push({
+      kind: 'audio',
+      change: !before.audio ? 'added' : !now.audio ? 'removed' : 'changed',
+    })
+  } else if ((now.audio_start ?? null) !== (before.audio_start ?? null)) {
+    changes.push({ kind: 'audioStart', from: before.audio_start ?? null, to: now.audio_start ?? null })
+  }
+
+  const meta = new Map((version.custom_metadata ?? []).map((m) => [m.key, m.value]))
+  const prevMeta = new Map((prev.custom_metadata ?? []).map((m) => [m.key, m.value]))
+  const added = [...meta.keys()].filter((k) => !prevMeta.has(k))
+  const removed = [...prevMeta.keys()].filter((k) => !meta.has(k))
+  const changed = [...meta.keys()].filter((k) => prevMeta.has(k) && prevMeta.get(k) !== meta.get(k))
+  if (added.length || removed.length || changed.length) {
+    changes.push({ kind: 'metadata', added, removed, changed })
+  }
+
+  const time = (iso: string | null | undefined) => (iso ? new Date(iso).getTime() : null)
+  if (time(version.date_created) !== time(prev.date_created)) {
+    changes.push({ kind: 'date', from: prev.date_created ?? null, to: version.date_created ?? null })
+  }
+  return changes
+}
 
 function isTruthy(value: string): boolean {
   return ['true', '1', 'yes'].includes(value.toLowerCase())

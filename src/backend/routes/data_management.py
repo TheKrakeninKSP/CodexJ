@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 
 from backend.constants import DUMPS_PATH
 from backend.database.querying import (
+    commit_entry_drafts_for_user,
     ensure_user_tags,
     get_entries_by_journal_id,
     get_entry_versions,
@@ -77,6 +78,10 @@ async def export_user_data(
     dump_key = current_user.dump_key
     if not dump_key:
         raise HTTPException(500, "Dump key not set for this account.")
+
+    # Fold in-progress edits into the entries first, so the dump has the
+    # latest content (an open editor just checks the entry out again).
+    commit_entry_drafts_for_user(user_id)
 
     workspaces_dump: list[DumpWorkspace] = []
     journals_dump: list[DumpJournal] = []
@@ -151,6 +156,11 @@ async def export_user_data(
                     body=_json_value(version.body, ""),
                     tags=_json_value(version.tags, []),
                     media_refs=_json_value(version.media_refs, []),
+                    name=version.name,
+                    custom_metadata=_json_value(version.custom_metadata, None),
+                    theme=_json_value(version.theme, None),
+                    date_created=version.date_created,
+                    timezone=version.timezone,
                 )
             )
 

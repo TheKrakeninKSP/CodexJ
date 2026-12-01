@@ -16,6 +16,7 @@ from backend.database.querying import (
 from backend.models.entry import EntryCreate
 from backend.utils.webpage_media import wait_for_webpage_archive_tasks
 from tests.conftest import FIXTURE_USERNAME
+from tests.conftest import save_entry
 
 
 async def create_test_entry(client) -> str:
@@ -212,7 +213,7 @@ async def test_trim_media_deletes_only_unreferenced(
         },
         name="Trim Test Entry",
     )
-    entry_res = await client.patch(
+    entry_res = await save_entry(client,
         f"/entries/{entry_id}", json=entry_payload.model_dump()
     )
     assert entry_res.status_code == 200
@@ -241,7 +242,7 @@ async def test_trim_media_keeps_media_only_in_saved_versions(
     old_path = upload.json()["resource_path"]
 
     # Version 1 shows the image; version 2 (the current body) drops it
-    first = await client.patch(
+    first = await save_entry(client,
         f"/entries/{entry_id}",
         json={
             "body": f'<p>with</p><img src="{old_path}">',
@@ -249,7 +250,7 @@ async def test_trim_media_keeps_media_only_in_saved_versions(
         },
     )
     assert first.status_code == 200
-    second = await client.patch(f"/entries/{entry_id}", json={"body": "<p>without</p>"})
+    second = await save_entry(client, f"/entries/{entry_id}", json={"body": "<p>without</p>"})
     assert second.status_code == 200
     assert second.json()["media_refs"] == []
 
@@ -295,7 +296,7 @@ async def test_create_entry_with_media(client, make_entry):
             ]
         },
     }
-    response = await client.patch(f"/entries/{entry_id}", json=payload)
+    response = await save_entry(client, f"/entries/{entry_id}", json=payload)
     assert response.status_code == 200
 
     data = response.json()
@@ -333,7 +334,7 @@ async def test_entry_media_refs_populated_on_create(client, make_entry):
             ]
         },
     }
-    entry_update_res = await client.patch(f"/entries/{entry_id}", json=payload)
+    entry_update_res = await save_entry(client, f"/entries/{entry_id}", json=payload)
     assert entry_update_res.status_code == 200
     entry_data = entry_update_res.json()
 
@@ -372,7 +373,7 @@ async def test_entry_media_refs_multiple_items(client, make_entry):
             ]
         },
     }
-    entry_update_res = await client.patch(f"/entries/{entry_id}", json=payload)
+    entry_update_res = await save_entry(client, f"/entries/{entry_id}", json=payload)
     assert entry_update_res.status_code == 200
     entry_data = entry_update_res.json()
 
@@ -404,7 +405,7 @@ async def test_entry_media_refs_updated_on_body_change(client, make_entry):
             ]
         }
     }
-    update_res = await client.patch(f"/entries/{entry_id}", json=update_payload)
+    update_res = await save_entry(client, f"/entries/{entry_id}", json=update_payload)
     assert update_res.status_code == 200
     updated_data = update_res.json()
 
@@ -430,7 +431,7 @@ async def test_delete_media_fails_when_referenced(client, make_entry):
 
     # Update entry to reference the media
     update_payload = {"body": {"ops": [{"insert": {"image": media_path}}]}}
-    update_res = await client.patch(f"/entries/{entry_id}", json=update_payload)
+    update_res = await save_entry(client, f"/entries/{entry_id}", json=update_payload)
     assert update_res.status_code == 200
 
     # Try to delete the media - should fail
@@ -473,7 +474,7 @@ async def test_delete_media_after_removing_from_entry(client, make_entry):
 
     # Reference the media from the entry
     update_payload = {"body": {"ops": [{"insert": {"image": media_path}}]}}
-    update_res = await client.patch(f"/entries/{entry_id}", json=update_payload)
+    update_res = await save_entry(client, f"/entries/{entry_id}", json=update_payload)
     assert update_res.status_code == 200
 
     # Try to delete media - should fail
@@ -482,7 +483,7 @@ async def test_delete_media_after_removing_from_entry(client, make_entry):
 
     # Update entry to remove media
     update_payload = {"body": {"ops": [{"insert": "No media anymore\n"}]}}
-    update_res = await client.patch(f"/entries/{entry_id}", json=update_payload)
+    update_res = await save_entry(client, f"/entries/{entry_id}", json=update_payload)
     assert update_res.status_code == 200
     assert len(update_res.json()["media_refs"]) == 0
 
@@ -504,7 +505,7 @@ async def test_trim_media_keeps_media_referenced_by_binned_entry(
     )
     media_path = media_res.json()["resource_path"]
 
-    update_res = await client.patch(
+    update_res = await save_entry(client,
         f"/entries/{entry_id}",
         json={"body": {"ops": [{"insert": {"image": media_path}}, {"insert": "\n"}]}},
     )

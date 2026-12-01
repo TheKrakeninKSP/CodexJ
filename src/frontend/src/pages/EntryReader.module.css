@@ -740,3 +740,51 @@
 .audioDownloadFailed {
   color: var(--danger);
 }
+
+/* ── Replaying a version ─────────────────────────────── */
+.versionViewBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 1rem;
+  padding: 0.6rem 1rem;
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  background: var(--surface-hover);
+  font-family: var(--font-ui);
+  font-size: 0.85rem;
+}
+
+.versionViewBtn {
+  margin-bottom: 0.5rem;
+}
+
+.versionFieldChanges {
+  margin: 0.5rem 0 0;
+  padding-left: 1.1rem;
+  font-family: var(--font-ui);
+  font-size: 0.8rem;
+  line-height: 1.7;
+  color: var(--text-primary);
+}
+
+.versionFieldChanges ins,
+.versionFieldChanges del {
+  margin-right: 0.3rem;
+}
+
+.versionSwatch {
+  display: inline-block;
+  width: 0.9rem;
+  height: 0.9rem;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.versionNone {
+  color: var(--text-muted);
+  font-style: italic;
+}

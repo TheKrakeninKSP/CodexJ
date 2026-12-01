@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useEditor, EditorContent } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
@@ -20,8 +20,13 @@ import { deltaToHtml } from '../utils/deltaToHtml'
 import {
   TRACK_VERSIONS_KEY,
   computeWordDiff,
+  describeVersionChanges,
   extractTextFromHtml,
+  versionAsEntry,
+  versionHasFullSnapshot,
+  type VersionChange,
 } from '../utils/versionDiff'
+import { formatTimestamp } from '../utils/format'
 import { AudioNode } from '../extensions/AudioNode'
 import { PdfNode } from '../extensions/PdfNode'
 import { VideoNode } from '../extensions/VideoNode'
@@ -128,13 +133,63 @@ function getDisplayName(source: AudioSource): string {
   return source.originalFilename?.trim() || getFileName(source.src)
 }
 
+function Swatch({ color }: { color: string | null }) {
+  return color
+    ? <span className={styles.versionSwatch} style={{ background: color }} title={color} />
+    : <span className={styles.versionNone}>none</span>
+}
+
+function renderVersionChange(change: VersionChange): React.ReactNode {
+  switch (change.kind) {
+    case 'name':
+      return (
+        <>Name: <span className={styles.versionNone}>{change.from || 'none'}</span>
+          {' → '}<strong>{change.to || 'none'}</strong></>
+      )
+    case 'tags':
+      return (
+        <>Tags:{' '}
+          {change.added.map((t) => <ins key={`+${t}`} className={styles.diffAdded}>{t}</ins>)}
+          {change.removed.map((t) => <del key={`-${t}`} className={styles.diffRemoved}>{t}</del>)}
+        </>
+      )
+    case 'color':
+      return <>{change.label}: <Swatch color={change.from} /> → <Swatch color={change.to} /></>
+    case 'audio':
+      return <>Background audio {change.change}</>
+    case 'audioStart': {
+      const fmt = (seconds: number | null) => (seconds ? formatTimestamp(seconds) : '0:00')
+      return <>Background audio start: {fmt(change.from)} → {fmt(change.to)}</>
+    }
+    case 'metadata': {
+      const parts = [
+        change.added.length ? `added ${change.added.join(', ')}` : '',
+        change.removed.length ? `removed ${change.removed.join(', ')}` : '',
+        change.changed.length ? `changed ${change.changed.join(', ')}` : '',
+      ].filter(Boolean)
+      return <>Settings: {parts.join('; ')}</>
+    }
+    case 'date':
+      return (
+        <>Date: {change.from ? fmtDate(change.from) : 'none'}
+          {' → '}{change.to ? fmtDate(change.to) : 'none'}</>
+      )
+  }
+}
+
 export default function EntryReader() {
   const { entryId } = useParams<{ entryId: string }>()
   const location = useLocation()
   const navigate = useNavigate()
   const isPrivilegedMode = useAuthStore((s) => s.isPrivilegedMode)
 
-  const [entry, setEntry] = useState<Entry | null>(null)
+  // The committed entry; `entry` below is what's shown - it, or a replayed version.
+  const [liveEntry, setLiveEntry] = useState<Entry | null>(null)
+  const [viewingVersion, setViewingVersion] = useState<EntryVersion | null>(null)
+  const entry = useMemo(
+    () => (liveEntry && viewingVersion ? versionAsEntry(liveEntry, viewingVersion) : liveEntry),
+    [liveEntry, viewingVersion],
+  )
   const [loading, setLoading] = useState(true)
   const [audioMediaInfo, setAudioMediaInfo] = useState<Record<string, MediaRecord>>({})
   const [durations, setDurations] = useState<Record<string, number>>({})
@@ -179,7 +234,7 @@ export default function EntryReader() {
     if (!entryId) return
     entriesApi.get(entryId)
       .then((r) => {
-        setEntry(r.data)
+        setLiveEntry(r.data)
         setLoading(false)
       })
       .catch(() => setLoading(false))
@@ -187,15 +242,15 @@ export default function EntryReader() {
 
   // Load version history when entry has track-versions enabled
   useEffect(() => {
-    if (!entry) return
-    if (!metaFlag(entry.custom_metadata, TRACK_VERSIONS_KEY)) {
+    if (!liveEntry) return
+    if (!metaFlag(liveEntry.custom_metadata, TRACK_VERSIONS_KEY)) {
       setVersions([])
       return
     }
-    entriesApi.listVersions(entry.id)
+    entriesApi.listVersions(liveEntry.id)
       .then((r) => setVersions(r.data))
       .catch(() => { })
-  }, [entry])
+  }, [liveEntry])
 
   // When entry loads, normalize body and compute displayHtml
   useEffect(() => {
@@ -243,7 +298,7 @@ export default function EntryReader() {
       for (const m of responses) { if (m) mediaById.set(m.id, m) }
       if (!mediaById.size) return
 
-      setEntry((cur) => {
+      setLiveEntry((cur) => {
         if (!cur) return cur
         const nextBody = syncWebpageEmbedsWithMedia(cur.body, mediaById)
         if (nextBody === cur.body) return cur
@@ -331,7 +386,8 @@ export default function EntryReader() {
   const showAudioInline = metaFlag(entry.custom_metadata, SHOW_AUDIO_INLINE_KEY)
   const showRichAudio = metaFlag(entry.custom_metadata, IDENTIFY_AUDIO_KEY)
   const showUrlsInline = metaFlag(entry.custom_metadata, SHOW_URLS_INLINE_KEY)
-  const trackVersions = metaFlag(entry.custom_metadata, TRACK_VERSIONS_KEY)
+  // From the live entry: a replayed version may predate turning versions on
+  const trackVersions = liveEntry ? metaFlag(liveEntry.custom_metadata, TRACK_VERSIONS_KEY) : false
 
   const allAudioSources = extractAudioSources(displayHtml)
   const audioSources = (hideBgAudio && bgAudioMediaId)
@@ -413,6 +469,19 @@ export default function EntryReader() {
             className={styles.pageBgGlass}
             style={{ backgroundImage: `url(data:image/jpeg;base64,${bgCoverArt})` }}
           />
+        )}
+        {viewingVersion && (
+          <div className={styles.versionViewBanner} role="status">
+            <span>
+              Viewing the version from <strong>{fmtDate(viewingVersion.created_at)}</strong>.
+              {!versionHasFullSnapshot(viewingVersion) && (
+                <> Recorded before full snapshots: its name, theme and settings are today&apos;s.</>
+              )}
+            </span>
+            <button type="button" className="btn btn-ghost" onClick={() => setViewingVersion(null)}>
+              Back to current
+            </button>
+          </div>
         )}
         <div className={`paper ${styles.article}${(hasGlassEffect && !bgColor) ? ` ${styles.articleGlassMode}` : ''}`}
           style={Object.keys(articleStyle).length ? articleStyle : undefined}>
@@ -561,7 +630,7 @@ export default function EntryReader() {
               <button className={styles.versionSidebarClose} onClick={() => setShowVersionSidebar(false)}>✕</button>
             </div>
             {versions.length === 0 ? (
-              <p className={styles.versionNoDiff}>No versions saved yet. Save the entry to record one.</p>
+              <p className={styles.versionNoDiff}>No versions yet. One is recorded each time you finish editing.</p>
             ) : (
               <div className={styles.versionList}>
                 {versions.map((version, idx) => {
@@ -576,6 +645,8 @@ export default function EntryReader() {
                   const removedMedia = isExpanded
                     ? (prev?.media_refs ?? []).filter((r) => !version.media_refs.includes(r))
                     : []
+                  const fieldChanges = isExpanded ? describeVersionChanges(version, prev) : []
+                  const isViewing = idx === 0 ? !viewingVersion : viewingVersion?.id === version.id
                   return (
                     <article key={version.id} className={styles.versionCard}>
                       <button
@@ -590,10 +661,26 @@ export default function EntryReader() {
                       </button>
                       {isExpanded && (
                         <div className={styles.versionDiff}>
-                          {diff.length === 0 && addedMedia.length === 0 && removedMedia.length === 0 && (
+                          <button type="button"
+                            className={`card-btn ${styles.versionViewBtn}`}
+                            disabled={isViewing}
+                            onClick={() => {
+                              // The latest version is the current entry
+                              setViewingVersion(idx === 0 ? null : version)
+                              window.scrollTo({ top: 0 })
+                            }}>
+                            {isViewing ? 'Viewing' : idx === 0 ? 'View current' : 'View this version'}
+                          </button>
+                          {diff.length === 0 && addedMedia.length === 0 && removedMedia.length === 0
+                            && fieldChanges.length === 0 && (
                             <p className={styles.versionNoDiff}>
-                              {prev ? 'No text changes from previous version.' : 'Initial version.'}
+                              {prev ? 'No changes from previous version.' : 'Initial version.'}
                             </p>
+                          )}
+                          {fieldChanges.length > 0 && (
+                            <ul className={styles.versionFieldChanges}>
+                              {fieldChanges.map((change, i) => <li key={i}>{renderVersionChange(change)}</li>)}
+                            </ul>
                           )}
                           {diff.some((p) => p.type !== 'equal') && (
                             <div className={styles.versionDiffText}>

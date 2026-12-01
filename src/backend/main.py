@@ -1,5 +1,6 @@
+import asyncio
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -12,6 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.database.structural import run_migrations
 from backend.utils.addressing import is_dev_env
+from backend.utils.draft_sweeper import run_draft_sweeper
 from backend.utils.music_media import wait_for_music_lookup_tasks
 from backend.utils.webpage_media import wait_for_webpage_archive_tasks
 
@@ -33,12 +35,19 @@ from .routes import (
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    sweeper: asyncio.Task | None = None
     try:
         run_migrations()
+        # Commits idle entry drafts; its first pass catches ones left by the last run.
+        sweeper = asyncio.create_task(run_draft_sweeper())
         yield
     except Exception as exc:
         print(f"Warning: Starting API without database connection: {exc}")
     finally:
+        if sweeper is not None:
+            sweeper.cancel()
+            with suppress(asyncio.CancelledError):
+                await sweeper
         await wait_for_webpage_archive_tasks()
         await wait_for_music_lookup_tasks()
 

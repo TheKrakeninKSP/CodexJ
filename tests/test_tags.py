@@ -29,6 +29,7 @@ from .conftest import (
     _ensure_alternate_fixture_user,
     _ensure_fixture_user,
 )
+from .conftest import save_entry
 
 
 def _names(user_id) -> set[str]:
@@ -111,7 +112,7 @@ async def test_entry_create_and_update_register_user_tags(client, make_journal):
     assert res.status_code == 201
     assert {"alpha", "beta"} <= _names(me.id)
 
-    patch = await client.patch(
+    patch = await save_entry(client,
         f"/entries/{res.json()['id']}", json={"tags": ["beta", "gamma"]}
     )
     assert patch.status_code == 200

@@ -1,3 +1,5 @@
+import itertools
+import json as json_module
 import os
 
 import pytest_asyncio
@@ -191,6 +193,32 @@ async def make_entry(client, make_journal):
     entry_id = entry_res.json()["id"]
     yield entry_id
     await recursive_delete_entry(entry_id, hard=True)
+
+
+TEST_CLIENT_ID = "test-client"
+_save_revs = itertools.count(1)
+
+
+async def save_entry(client, url: str, *, json=None, content=None, headers=None):
+    """Edit an entry the way the editor does, in one call: check out, autosave
+    the given fields into the draft, commit. Stands in for the old
+    `PATCH /entries/{id}`; returns the first failing response, else the
+    commit response (the committed entry). `headers` is accepted and ignored."""
+    entry_id = url.rstrip("/").rsplit("/", 1)[-1]
+    payload = json_module.loads(content) if content is not None else dict(json or {})
+    checkout = await client.post(
+        f"/entries/{entry_id}/checkout", json={"client_id": TEST_CLIENT_ID}
+    )
+    if checkout.status_code != 200:
+        return checkout
+    draft = await client.put(
+        f"/entries/{entry_id}/draft",
+        json={**payload, "client_id": TEST_CLIENT_ID, "rev": next(_save_revs)},
+    )
+    commit = await client.post(
+        f"/entries/{entry_id}/commit", json={"client_id": TEST_CLIENT_ID}
+    )
+    return draft if draft.status_code != 200 else commit
 
 
 @pytest_asyncio.fixture

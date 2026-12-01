@@ -20,6 +20,7 @@ from backend.routes.media import ALLOWED_MIME
 from backend.utils.data_management import recursive_delete_workspace
 from backend.utils.music_media import wait_for_music_lookup_tasks
 from tests.conftest import FIXTURE_HASHKEY, FIXTURE_USERNAME, TEST_DB_NAME
+from tests.conftest import save_entry
 
 # Export Tests
 
@@ -198,7 +199,7 @@ async def test_import_encrypted_preserves_entry_custom_metadata(
     entry_id = make_entry
     metadata = [{"key": "mood", "value": "calm"}, {"key": "place", "value": "home"}]
 
-    update_res = await client.patch(
+    update_res = await save_entry(client,
         f"/entries/{entry_id}", json={"custom_metadata": metadata}
     )
     assert update_res.status_code == 200
@@ -245,7 +246,7 @@ async def test_import_encrypted_remaps_media_urls_in_entry_body(
     assert upload_res.status_code == 201
     old_url = upload_res.json()["resource_path"]
 
-    update_res = await client.patch(
+    update_res = await save_entry(client,
         f"/entries/{entry_id}",
         json={"body": {"ops": [{"insert": {"image": old_url}}, {"insert": "\n"}]}},
     )
@@ -385,7 +386,7 @@ async def test_import_encrypted_all_allowed_mime_updates_media_refs(
         body={"ops": entry_ops},
         name=entry_name,
     )
-    entry_res = await client.patch(
+    entry_res = await save_entry(client,
         f"/entries/{entry_id}",
         content=entry_payload.model_dump_json(),
         headers={"Content-Type": "application/json"},
@@ -528,7 +529,7 @@ async def test_export_import_remaps_webpage_embed_urls(
         "source_url": "https://example.com/article",
         "title": "Test Article",
     }
-    entry_res = await client.patch(
+    entry_res = await save_entry(client,
         f"/entries/{entry_id}",
         json={
             "body": {
@@ -630,7 +631,7 @@ async def test_export_import_remaps_opus_media_refs(
     assert upload_res.status_code == 201
     old_url = upload_res.json()["resource_path"]
 
-    entry_res = await client.patch(
+    entry_res = await save_entry(client,
         f"/entries/{entry_id}",
         json={
             "body": {
@@ -710,7 +711,7 @@ async def test_export_import_remaps_entry_links(
         ]
     }
     assert (
-        await client.patch(f"/entries/{source_id}", json={"body": body})
+        await save_entry(client, f"/entries/{source_id}", json={"body": body})
     ).status_code == 200
 
     export_res = await client.post("/data-management/export")
@@ -785,7 +786,7 @@ async def test_export_import_preserves_music_identification(
         ]
     }
     assert (
-        await client.patch(f"/entries/{entry_id}", json={"body": body})
+        await save_entry(client, f"/entries/{entry_id}", json={"body": body})
     ).status_code == 200
 
     export_res = await client.post("/data-management/export")
@@ -986,7 +987,7 @@ async def test_export_import_html_body_theme_and_versions(
         )
 
     theme = {"bg_color": "#112233", "font_color": "#ffffff", "audio": song_id, "audio_start": 42}
-    first = await client.patch(
+    first = await save_entry(client,
         f"/entries/{entry_id}",
         json={
             "body": html("v1"),
@@ -995,7 +996,7 @@ async def test_export_import_html_body_theme_and_versions(
         },
     )
     assert first.status_code == 200, first.text
-    assert (await client.patch(f"/entries/{entry_id}", json={"body": html("v2")})).status_code == 200
+    assert (await save_entry(client, f"/entries/{entry_id}", json={"body": html("v2")})).status_code == 200
     assert len((await client.get(f"/entries/{entry_id}/versions")).json()) == 2
 
     result = await _export_bin_and_reimport(client, workspace_id)
@@ -1018,6 +1019,23 @@ async def test_export_import_html_body_theme_and_versions(
     for v in versions:
         assert pic_url not in v["body"] and song_url not in v["body"]
         assert set(v["media_refs"]) == set(new_entry["media_refs"])
+        # Full snapshots survive the round trip, background audio remapped.
+        assert v["name"] == "Test Entry"
+        assert v["theme"] == theme | {"audio": new_song_id}
+        assert v["custom_metadata"] == [{"key": "track-versions", "value": "true"}]
+        assert v["date_created"] is not None
+
+
+def test_dump_versions_without_full_snapshot_fields_still_parse():
+    """Dumps from before full version snapshots only carry body/tags/media."""
+    from backend.models.data_management import DumpEntryVersion
+
+    version = DumpEntryVersion.model_validate(
+        {"id": "v", "entry_id": "e", "created_at": "2026-01-01T00:00:00Z",
+         "body": "<p>x</p>", "tags": [], "media_refs": []}
+    )
+    assert version.name is None and version.theme is None
+    assert version.custom_metadata is None and version.date_created is None
 
 
 def test_update_media_refs_in_body_remaps_html():

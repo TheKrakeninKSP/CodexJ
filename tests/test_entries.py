@@ -8,6 +8,7 @@ from backend.models.entry import (
     EntryTheme,
     EntryUpdateRequest,
 )
+from tests.conftest import save_entry
 
 
 # test entry creation
@@ -124,7 +125,7 @@ async def test_update_entry(client, make_workspace, make_journal):
         body={"ops": [{"insert": "Updated content\n"}]},
         name="updated entry",
     )
-    update_response = await client.patch(
+    update_response = await save_entry(client,
         f"/entries/{entry_id}",
         content=update_payload.model_dump_json(),
         headers={"Content-Type": "application/json"},
@@ -140,7 +141,7 @@ async def test_update_entry(client, make_workspace, make_journal):
     tz_payload = EntryUpdateRequest(
         timezone="America/New_York",
     )
-    tz_response = await client.patch(
+    tz_response = await save_entry(client,
         f"/entries/{entry_id}",
         content=tz_payload.model_dump_json(),
         headers={"Content-Type": "application/json"},
@@ -174,13 +175,13 @@ async def test_update_entry_partial_preserves_fields(
     assert create_response.status_code == 201
     entry_id = create_response.json()["id"]
 
-    tags_response = await client.patch(f"/entries/{entry_id}", json={"tags": ["other"]})
+    tags_response = await save_entry(client, f"/entries/{entry_id}", json={"tags": ["other"]})
     assert tags_response.status_code == 200
     data = tags_response.json()
     assert data["custom_metadata"] == [{"key": "mood", "value": "calm"}]
     assert data["body"] == payload.body
 
-    metadata_response = await client.patch(
+    metadata_response = await save_entry(client,
         f"/entries/{entry_id}",
         json={"custom_metadata": [{"key": "place", "value": "home"}]},
     )
@@ -189,7 +190,7 @@ async def test_update_entry_partial_preserves_fields(
         {"key": "place", "value": "home"}
     ]
 
-    clear_response = await client.patch(f"/entries/{entry_id}", json={"name": ""})
+    clear_response = await save_entry(client, f"/entries/{entry_id}", json={"name": ""})
     assert clear_response.status_code == 200
     assert clear_response.json()["name"] == ""
 
@@ -215,14 +216,14 @@ async def test_update_entry_without_body_preserves_media_refs(
     entry_id = create_response.json()["id"]
 
     # media_refs are populated on first body update
-    body_response = await client.patch(
+    body_response = await save_entry(client,
         f"/entries/{entry_id}", json={"body": payload.body}
     )
     assert body_response.status_code == 200
     assert body_response.json()["media_refs"] == [image_url]
 
     # timezone-only update must not touch media_refs or body
-    tz_response = await client.patch(
+    tz_response = await save_entry(client,
         f"/entries/{entry_id}", json={"timezone": "America/New_York"}
     )
     assert tz_response.status_code == 200
@@ -231,7 +232,7 @@ async def test_update_entry_without_body_preserves_media_refs(
     assert data["body"] == payload.body
 
     # the full-model serialization used by other tests (nulls included) is also safe
-    null_response = await client.patch(
+    null_response = await save_entry(client,
         f"/entries/{entry_id}",
         content=EntryUpdateRequest(name="renamed").model_dump_json(),
         headers={"Content-Type": "application/json"},
@@ -240,7 +241,7 @@ async def test_update_entry_without_body_preserves_media_refs(
     assert null_response.json()["media_refs"] == [image_url]
 
     # replacing the body with one that has no media clears the refs
-    clear_response = await client.patch(
+    clear_response = await save_entry(client,
         f"/entries/{entry_id}",
         json={"body": {"ops": [{"insert": "no media\n"}]}},
     )
@@ -728,7 +729,7 @@ async def test_update_entry_with_custom_date(client, make_workspace, make_journa
     entry_id = create_res.json()["id"]
 
     custom_iso = "2020-06-15T14:30:00Z"
-    update_res = await client.patch(
+    update_res = await save_entry(client,
         f"/entries/{entry_id}",
         content=EntryUpdateRequest(date_created=custom_iso).model_dump_json(),
         headers={"Content-Type": "application/json"},
@@ -823,7 +824,7 @@ async def test_update_entry_theme(client, make_journal):
     )
     media_id = response.json()["id"]
 
-    update_res = await client.patch(
+    update_res = await save_entry(client,
         f"/entries/{entry_id}",
         content=EntryUpdateRequest(
             theme=EntryTheme(bg_color="#ffffff", font_color="#000000", audio=media_id)
@@ -844,12 +845,12 @@ async def test_entry_theme_audio_start(client, make_journal):
     )
     entry_id = res.json()["id"]
     update = {"tags": [], "theme": {"audio_start": 95}}
-    ok = await client.patch(f"/entries/{entry_id}", json=update)
+    ok = await save_entry(client, f"/entries/{entry_id}", json=update)
     assert ok.status_code == 200, ok.text
     assert ok.json()["theme"]["audio_start"] == 95
 
     update["theme"]["audio_start"] = -1
-    bad = await client.patch(f"/entries/{entry_id}", json=update)
+    bad = await save_entry(client, f"/entries/{entry_id}", json=update)
     assert bad.status_code == 422
 
 
@@ -861,7 +862,7 @@ async def test_purge_entry_with_versions(client, make_journal, enable_privileged
               "custom_metadata": [{"key": "track-versions", "value": "true"}]},
     )
     entry_id = res.json()["id"]
-    assert (await client.patch(f"/entries/{entry_id}", json={"body": "<p>b</p>"})).status_code == 200
+    assert (await save_entry(client, f"/entries/{entry_id}", json={"body": "<p>b</p>"})).status_code == 200
     assert (await client.get(f"/entries/{entry_id}/versions")).json()
     assert (await client.delete(f"/entries/{entry_id}")).status_code == 204
     assert (await client.delete(f"/entries/{entry_id}/purge")).status_code == 204

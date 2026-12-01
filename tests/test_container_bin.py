@@ -29,6 +29,7 @@ from backend.utils.data_management import (
 )
 
 from .conftest import FIXTURE_HASHKEY, _ensure_fixture_user
+from .conftest import save_entry
 
 
 async def _make_journal(client, workspace_id, name="Daily"):
@@ -254,7 +255,7 @@ async def _entry_with_media(client, journal_id) -> tuple[str, str]:
     )
     assert upload.status_code == 201
     url = upload.json()["resource_path"]
-    patch = await client.patch(
+    patch = await save_entry(client,
         f"/entries/{entry_id}", json={"body": f'<p><img src="{url}"></p>'}
     )
     assert patch.status_code == 200

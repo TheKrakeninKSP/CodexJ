@@ -1,5 +1,11 @@
 import { useEffect } from 'react'
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import {
+  Navigate,
+  Route,
+  RouterProvider,
+  createBrowserRouter,
+  createRoutesFromElements,
+} from 'react-router-dom'
 import { authApi } from './services/api'
 import { applyTheme, normalizeThemeName } from './theme'
 import { useAuthStore } from './stores/authStore'
@@ -19,6 +25,33 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
   const token = useAuthStore((s) => s.token)
   return token ? <>{children}</> : <Navigate to="/login" replace />
 }
+
+// A data router (not <BrowserRouter>) so pages can use useBlocker - the entry
+// editor commits its draft before letting a navigation through.
+const router = createBrowserRouter(
+  createRoutesFromElements(
+    <>
+      <Route path="/login" element={<Login />} />
+      <Route path="/register" element={<Register />} />
+      <Route
+        element={
+          <RequireAuth>
+            <AppLayout />
+          </RequireAuth>
+        }
+      >
+        <Route path="/" element={<WorkspaceOverview />} />
+        <Route path="/bin" element={<BinView />} />
+        <Route path="/help" element={<Help />} />
+        <Route path="/admin" element={<AdminDashboard />} />
+        <Route path="/journals/:journalId" element={<JournalView />} />
+        <Route path="/entries/:entryId" element={<EntryReader />} />
+        <Route path="/entries/:entryId/edit" element={<EntryEditor />} />
+      </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </>,
+  ),
+)
 
 export default function App() {
   const token = useAuthStore((s) => s.token)
@@ -97,28 +130,5 @@ export default function App() {
     }
   }, [token, setIsAdmin])
 
-  return (
-    <BrowserRouter>
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route path="/register" element={<Register />} />
-        <Route
-          element={
-            <RequireAuth>
-              <AppLayout />
-            </RequireAuth>
-          }
-        >
-          <Route path="/" element={<WorkspaceOverview />} />
-          <Route path="/bin" element={<BinView />} />
-          <Route path="/help" element={<Help />} />
-          <Route path="/admin" element={<AdminDashboard />} />
-          <Route path="/journals/:journalId" element={<JournalView />} />
-          <Route path="/entries/:entryId" element={<EntryReader />} />
-          <Route path="/entries/:entryId/edit" element={<EntryEditor />} />
-        </Route>
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </BrowserRouter>
-  )
+  return <RouterProvider router={router} />
 }

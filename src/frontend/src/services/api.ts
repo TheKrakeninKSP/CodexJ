@@ -101,8 +101,14 @@ export const entriesApi = {
   create: (journalId: string, data: EntryCreate) =>
     api.post<Entry>(`/journals/${journalId}/entries`, data),
   get: (id: string) => api.get<Entry>(`/entries/${id}`),
-  update: (id: string, data: EntryUpdate) =>
-    api.patch<Entry>(`/entries/${id}`, data),
+  // Editing: check out -> autosave into the draft -> commit (see useEntryAutosave)
+  checkout: (id: string, data: EntryCheckoutRequest) =>
+    api.post<EntryCheckout>(`/entries/${id}/checkout`, data),
+  getCheckout: (id: string) => api.get<EntryCheckoutStatus>(`/entries/${id}/checkout`),
+  saveDraft: (id: string, data: EntryDraftSave) =>
+    api.put<EntryDraftSaveResult>(`/entries/${id}/draft`, data),
+  commit: (id: string, clientId: string) =>
+    api.post<Entry>(`/entries/${id}/commit`, { client_id: clientId }),
   remove: (id: string) => api.delete(`/entries/${id}`),
   countDeleted: () => api.get<BinCountResponse>('/entries/bin/count'),
   listDeleted: () => api.get<BinEntry[]>('/entries/bin'),
@@ -366,6 +372,12 @@ export interface EntryVersion {
   body: string | unknown
   tags: string[]
   media_refs: string[]
+  // null on versions recorded before full snapshots ("not recorded")
+  name?: string | null
+  custom_metadata?: MetadataField[] | null
+  theme?: EntryTheme | null
+  date_created?: string | null
+  timezone?: string | null
 }
 
 export interface EntryCreate {
@@ -386,6 +398,49 @@ export interface EntryUpdate {
   custom_metadata?: MetadataField[]
   theme?: EntryTheme | null
   date_created?: string
+}
+
+export interface EntryCheckoutRequest {
+  client_id: string
+  client_label?: string | null
+  /** Take the checkout from another client (their draft is committed first). */
+  force?: boolean
+}
+
+export interface EntryCheckoutHolder {
+  client_id: string
+  client_label?: string | null
+  checked_out_at: string
+  last_saved_at: string
+}
+
+export interface EntryCheckout {
+  /** The working copy to edit (the draft). */
+  entry: Entry
+  rev: number
+  holder: EntryCheckoutHolder
+}
+
+export interface EntryCheckoutStatus {
+  holder: EntryCheckoutHolder | null
+}
+
+/** 409 detail from checkout (`checked_out`) and draft/commit (`checkout_lost`). */
+export interface EntryCheckoutConflict {
+  code: 'checked_out' | 'checkout_lost'
+  holder: EntryCheckoutHolder | null
+}
+
+export interface EntryDraftSave extends EntryUpdate {
+  client_id: string
+  /** Increases with every save from this client; older ones are ignored. */
+  rev: number
+}
+
+export interface EntryDraftSaveResult {
+  rev: number
+  saved_at: string
+  stale: boolean
 }
 
 export type TagMode = 'all' | 'any'

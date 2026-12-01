@@ -5,27 +5,42 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from backend.database.querying import (
+    DraftSaveStatus,
+    commit_entry_draft,
     count_deleted_entries,
     create_entry,
-    create_entry_version,
     ensure_user_tags,
     get_entries_by_journal_id,
     get_entries_for_user,
     get_entry_by_id,
+    get_entry_draft,
     get_entry_version_by_id,
     get_entry_versions,
     get_journal_by_id,
     get_workspace_by_id,
-    get_latest_entry_version,
     get_media_by_id,
 )
+from backend.database.querying import checkout_entry as checkout_entry_record
+from backend.database.querying import save_entry_draft as save_entry_draft_record
 from backend.database.querying import search_entries as search_entry_records
 from backend.database.querying import update_entry as update_entry_record
-from backend.database.structural import EntryModel, EntryVersionModel, UserModel
+from backend.database.structural import (
+    EntryDraftModel,
+    EntryModel,
+    EntryVersionModel,
+    UserModel,
+)
 from backend.models.entry import (
     BinCountOut,
     BinEntryOut,
+    EntryCheckoutHolder,
+    EntryCheckoutOut,
+    EntryCheckoutRequest,
+    EntryCheckoutStatus,
+    EntryCommitRequest,
     EntryCreate,
+    EntryDraftSaveOut,
+    EntryDraftSaveRequest,
     EntryMove,
     EntryMoveRequest,
     EntryOut,
@@ -35,8 +50,6 @@ from backend.models.entry import (
     EntrySearch,
     EntrySearchRequest,
     EntryTheme,
-    EntryUpdate,
-    EntryUpdateRequest,
     EntryVersionOut,
 )
 from backend.type_defs import MediaType, id_type
@@ -51,8 +64,7 @@ from backend.utils.data_management import (
     recursive_delete_entry,
     soft_delete_entry,
 )
-from backend.utils.entry_utils import extract_media_refs
-from backend.utils.media import build_media_url
+from backend.utils.media import entry_media_refs
 
 router = APIRouter(tags=["entries"])
 
@@ -150,13 +162,9 @@ async def add_entry(
     ensure_user_tags(user.id, payload.tags)
     if payload.theme and not _validate_entry_theme(payload.theme):
         raise HTTPException(422, "Invalid entry theme")
-    refs = list(extract_media_refs(payload.body))
-    if payload.theme and payload.theme.audio:
-        audio_media = get_media_by_id(payload.theme.audio)
-        if audio_media:
-            audio_url = build_media_url(user.id, audio_media.stored_filename)
-            if audio_url not in refs:
-                refs.append(audio_url)
+    refs = entry_media_refs(
+        user.id, payload.body, payload.theme.audio if payload.theme else None
+    )
     entry = EntryModel(
         journal_id=journal_id,
         tags=tags,
@@ -250,94 +258,179 @@ async def get_entry(entry_id: id_type, user: UserModel = Depends(get_current_use
     return _fmt(entry)
 
 
-@router.patch("/entries/{entry_id}", response_model=EntryOut)
-async def update_entry(
+# ── Editing: checkout -> autosaved draft -> commit ────────────────────────────
+# The editor checks an entry out, autosaves its full state into the draft
+# (PUT /draft), and commits on Done / leaving / tab close. A background sweep
+# (utils/draft_sweeper.py) commits drafts idle for 5 minutes.
+
+
+def _holder(draft: EntryDraftModel) -> EntryCheckoutHolder:
+    return EntryCheckoutHolder(
+        client_id=draft.client_id,
+        client_label=draft.client_label,
+        checked_out_at=_ensure_utc(draft.checked_out_at),
+        last_saved_at=_ensure_utc(draft.last_saved_at),
+    )
+
+
+def _checkout_conflict(code: str, holder: EntryDraftModel | None) -> HTTPException:
+    """409 whose detail tells the editor who holds the entry now, if anyone."""
+    return HTTPException(
+        409,
+        {
+            "code": code,
+            "holder": _holder(holder).model_dump(mode="json") if holder else None,
+        },
+    )
+
+
+def _fmt_draft(entry: EntryModel, draft: EntryDraftModel) -> EntryOut:
+    """The entry as the editor should see it: with its draft's working copy."""
+    return _fmt(entry).model_copy(
+        update={
+            "tags": _json_value(draft.tags, []),
+            "name": draft.name,
+            "timezone": draft.timezone,
+            "body": _json_value(draft.body, {}),
+            "custom_metadata": _json_value(draft.custom_metadata, []),
+            "theme": _json_value(draft.theme, None),
+            "media_refs": _json_value(draft.media_refs, []),
+            "date_created": _ensure_utc(draft.date_created),
+        }
+    )
+
+
+@router.post("/entries/{entry_id}/checkout", response_model=EntryCheckoutOut)
+async def checkout_entry(
     entry_id: id_type,
-    payload: EntryUpdateRequest,
+    payload: EntryCheckoutRequest,
     user: UserModel = Depends(get_current_user),
 ):
+    """Check an entry out for editing and return its working copy. 409
+    `checked_out` when another client holds it, unless `force` takes it over
+    (committing the previous holder's draft first)."""
     entry = _get_live_entry(entry_id)
     assert_journal_access(entry.journal_id, user.id)
+    draft, holder = checkout_entry_record(
+        entry.id, payload.client_id, payload.client_label, payload.force
+    )
+    if draft is None:
+        if holder is None:
+            raise HTTPException(404, "Entry not found")
+        raise _checkout_conflict("checked_out", holder)
+    # A forced takeover may have just committed the previous draft.
+    entry = get_entry_by_id(entry.id) or entry
+    return EntryCheckoutOut(
+        entry=_fmt_draft(entry, draft), rev=draft.rev, holder=_holder(draft)
+    )
 
-    # Media refs are derived from the body, so they only change when it does.
-    # Also include background audio URL so it survives media trim.
-    media_refs: list[str] | None = list(extract_media_refs(payload.body)) if payload.body is not None else None
-    if media_refs is not None and payload.theme and payload.theme.audio:
-        audio_media = get_media_by_id(payload.theme.audio)
-        if audio_media:
-            audio_url = build_media_url(user.id, audio_media.stored_filename)
-            if audio_url not in media_refs:
-                media_refs.append(audio_url)
 
-    # Build update object with only explicitly set fields
-    update_dict = {}
+@router.get("/entries/{entry_id}/checkout", response_model=EntryCheckoutStatus)
+async def get_entry_checkout(
+    entry_id: id_type,
+    user: UserModel = Depends(get_current_user),
+):
+    """Who has the entry checked out, if anyone."""
+    entry = _get_live_entry(entry_id)
+    assert_journal_access(entry.journal_id, user.id)
+    draft = get_entry_draft(entry.id)
+    return EntryCheckoutStatus(holder=_holder(draft) if draft else None)
+
+
+@router.put("/entries/{entry_id}/draft", response_model=EntryDraftSaveOut)
+async def save_entry_draft(
+    entry_id: id_type,
+    payload: EntryDraftSaveRequest,
+    user: UserModel = Depends(get_current_user),
+):
+    """Autosave into the caller's checked-out draft. A save whose `rev` is not
+    newer than the last applied one is ignored (`stale`). 409 `checkout_lost`
+    when the caller no longer holds the checkout."""
+    entry = _get_live_entry(entry_id)
+    assert_journal_access(entry.journal_id, user.id)
+    draft = get_entry_draft(entry.id)
+    if draft is None or draft.client_id != payload.client_id:
+        raise _checkout_conflict("checkout_lost", draft)
+
+    if payload.theme is not None:
+        try:
+            valid_theme = _validate_entry_theme(payload.theme)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if not valid_theme:
+            raise HTTPException(422, "Invalid entry theme")
+
+    values: dict[str, Any] = {}
     if payload.tags is not None:
-        update_dict["tags"] = json.dumps(payload.tags)
+        values["tags"] = json.dumps(payload.tags)
         ensure_user_tags(user.id, payload.tags)
     if payload.body is not None:
-        update_dict["body"] = json.dumps(payload.body)
+        values["body"] = json.dumps(payload.body)
     if payload.name is not None:
-        update_dict["name"] = payload.name
+        values["name"] = payload.name
     if payload.custom_metadata is not None:
-        update_dict["custom_metadata"] = json.dumps(
+        values["custom_metadata"] = json.dumps(
             [item.model_dump() for item in payload.custom_metadata]
         )
     if payload.theme is not None:
-        if not _validate_entry_theme(payload.theme):
-            raise HTTPException(422, "Invalid entry theme")
-        update_dict["theme"] = json.dumps(payload.theme.model_dump())
+        values["theme"] = json.dumps(payload.theme.model_dump())
     if payload.timezone is not None:
-        update_dict["timezone"] = payload.timezone
+        values["timezone"] = payload.timezone
     if payload.date_created is not None:
-        update_dict["date_created"] = payload.date_created
-    if media_refs is not None:
-        update_dict["media_refs"] = json.dumps(media_refs)
+        values["date_created"] = payload.date_created
+    # Media refs follow the body and background audio of the resulting state.
+    if payload.body is not None or payload.theme is not None:
+        body = payload.body if payload.body is not None else _json_value(draft.body, {})
+        theme = (
+            payload.theme.model_dump()
+            if payload.theme is not None
+            else _json_value(draft.theme, None)
+        )
+        audio_id = theme.get("audio") if isinstance(theme, dict) else None
+        values["media_refs"] = json.dumps(entry_media_refs(user.id, body, audio_id))
 
-    update_object = EntryUpdate.model_validate(update_dict)
-    updated = update_entry_record(entry.id, update_object)
-    result = updated or entry
-
-    # Snapshot the new state if track-versions is enabled and content changed
-    new_metadata = _json_value(result.custom_metadata, [])
-    track_versions = any(
-        isinstance(m, dict)
-        and m.get("key") == "track-versions"
-        and str(m.get("value", "")).lower() in ("true", "1", "yes")
-        for m in new_metadata
+    status, saved = save_entry_draft_record(
+        entry.id, payload.client_id, payload.rev, values
     )
-    if track_versions and (
-        payload.body is not None
-        or payload.tags is not None
-        or payload.media_refs is not None
-    ):
-        new_body = result.body or ""
-        new_tags = result.tags or "[]"
-        new_media = result.media_refs or "[]"
-        latest = get_latest_entry_version(entry.id)
-        if (
-            latest is None
-            or latest.body != new_body
-            or latest.tags != new_tags
-            or latest.media_refs != new_media
-        ):
-            create_entry_version(
-                entry_id=entry.id,
-                body=new_body,
-                tags=new_tags,
-                media_refs=new_media,
-            )
+    if status == DraftSaveStatus.lost or saved is None:
+        raise _checkout_conflict("checkout_lost", saved)
+    return EntryDraftSaveOut(
+        rev=saved.rev,
+        saved_at=_ensure_utc(saved.last_saved_at),
+        stale=status == DraftSaveStatus.stale,
+    )
 
-    return _fmt(result)
+
+@router.post("/entries/{entry_id}/commit", response_model=EntryOut)
+async def commit_entry(
+    entry_id: id_type,
+    payload: EntryCommitRequest,
+    user: UserModel = Depends(get_current_user),
+):
+    """Commit the caller's draft onto the entry - recording a version when
+    track-versions is on and anything changed - and release the checkout.
+    A no-op when nothing is checked out; 409 when another client holds it."""
+    entry = _get_live_entry(entry_id)
+    assert_journal_access(entry.journal_id, user.id)
+    ok, committed = commit_entry_draft(entry.id, payload.client_id)
+    if not ok:
+        raise _checkout_conflict("checkout_lost", get_entry_draft(entry.id))
+    return _fmt(committed or entry)
 
 
 def _fmt_version(v: EntryVersionModel) -> dict:
     return {
         "id": v.id,
         "entry_id": v.entry_id,
-        "created_at": v.created_at,
+        "created_at": _ensure_utc(v.created_at),
         "body": _json_value(v.body, ""),
         "tags": _json_value(v.tags, []),
         "media_refs": _json_value(v.media_refs, []),
+        "name": v.name,
+        "custom_metadata": _json_value(v.custom_metadata, None),
+        "theme": _json_value(v.theme, None),
+        "date_created": _ensure_utc(v.date_created) if v.date_created else None,
+        "timezone": v.timezone,
     }
 
 

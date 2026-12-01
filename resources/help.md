@@ -47,7 +47,7 @@ CodexJ is organized around workspaces, journals, entries, and a Bin for deleted 
 
 ### Header
 
-- Tags: Type a tag and press Enter or comma to add it. A dropdown suggests existing tags as you type - use the arrow keys and Enter (or click) to pick one, Esc to close it. Backspace in an empty input removes the last tag; click × on a tag to remove it. New tags are created when you save. Tags are optional.
+- Tags: Type a tag and press Enter or comma to add it. A dropdown suggests existing tags as you type - use the arrow keys and Enter (or click) to pick one, Esc to close it. Backspace in an empty input removes the last tag; click × on a tag to remove it. A tag is saved once added (text still being typed in the box isn't). Tags are optional.
 - Theme: Three round buttons - BG (background colour), Text (text colour), and Audio (background track). Click an empty button to set it (a colour picker, or an audio file upload for Audio). Click a set button to remove it. BG and Text colours preview live in the editor and apply in the reader.
 - Preferences: Per-entry options, grouped into sections:
   - Audio - Show audio inline in entry reader (play audio inside the text instead of as cards below it); Show rich metadata for audio (show cover art, title, artist, album, and year on audio cards - turned on automatically when you add audio); Hide background audio track from entry body (see Background audio).
@@ -57,8 +57,15 @@ CodexJ is organized around workspaces, journals, entries, and a Bin for deleted 
 ### Name and body
 
 - Name: The title field at the top of the editor card. Leave it empty to name the entry after its date. Press Enter to jump into the body.
-- Toolbar: Bold, Italic, Underline, Strikethrough, H1-H3, blockquote, code block, ordered and bullet lists, then 🖼︎ Insert media, 🌐︎ Insert webpage, ♫ Tag a song, § Link entry, and ✕ Clear formatting.
-- ← Back leaves without saving; Save Entry saves and opens the entry in the reader.
+- Toolbar: Bold, Italic, Underline, Strikethrough, H1-H3, blockquote, code block, ordered and bullet lists, then 🖼︎ Insert media, 🌐︎ Insert webpage, ♫ Tag a song, § Link entry, and ✕ Clear formatting. The save status sits at its right end.
+- ← Back and Done both keep your work; Done opens the entry in the reader.
+
+### Autosave
+
+- Everything you change is saved as you go: 1.5 seconds after you stop typing (at least every 10 seconds during a long stretch of typing), and straight away when you add media, a webpage or a song.
+- The toolbar shows Saved, Saving…, "Unsaved, retrying…" (the server couldn't be reached; it keeps trying), or Save failed (click it to try again).
+- Autosaves go to a working copy. The reader, search and the journal list show the entry as of your last finished edit, which is when you click Done, leave the editor, close the tab, or stop editing for 5 minutes. Each finished edit records a version when version tracking is on.
+- An entry is edited on one device at a time. Opening it while it's open in another tab or device shows where; you can open it read-only, or take over (the other copy's work is kept, and it becomes read-only). A copy that was taken over offers Take back and Copy my unsaved changes.
 
 ### Links
 
@@ -91,7 +98,7 @@ CodexJ is organized around workspaces, journals, entries, and a Bin for deleted 
 - Body: The entry text, read-only. Click an internal entry link to open that entry.
 - Audio: Unless shown inline, audio appears as cards below the text. With "Show rich metadata for audio" on, identified songs show cover art, title, artist, album, and year. Songs still downloading or failed show their status.
 - Webpages: Unless shown inline, archives appear as cards with the page title and source, plus Open live site and View archived buttons. Pending or failed archives show their status.
-- Version History: When version tracking is on, the clock button next to the title opens a list of saved versions. Expand one to see the words and files added or removed since the previous version. A version is recorded each time you save.
+- Version History: When version tracking is on, the clock button next to the title opens a list of saved versions. Expand one to see what changed since the previous version - words, files, tags, name, theme, settings and date - and click View this version to read the entry as it was then (Back to current returns). A version is recorded each time you finish editing. Versions recorded before CodexJ kept full snapshots only show text, tag and file changes.
 - Actions: ← Back (to the journal), Edit, ↗ Move (to another journal, Sudo mode required), and Move to Bin.
 
 ## Music identification
@@ -105,14 +112,14 @@ CodexJ is organized around workspaces, journals, entries, and a Bin for deleted 
 - Search by song title, optionally with the artist (much better results). Results come from MusicBrainz.
 - Picking a result downloads the audio of the top YouTube match in the background and attaches it like an upload, with title, artist, album, year, and cover art from MusicBrainz.
 - Not listed? Use "Download ... as typed" to download using your title and artist as typed; that audio is then identified automatically like an upload.
-- A placeholder card shows until the download finishes (usually 10-20 seconds). You can keep writing and save in the meantime. If it fails, the card shows why - delete the block and try again.
+- A placeholder card shows until the download finishes (usually 10-20 seconds). You can keep writing in the meantime. If it fails, the card shows why - delete the block and try again.
 - The top YouTube match is used as-is, so occasionally it may be a live or music-video version. Results longer than 20 minutes are skipped.
 - Needs ffmpeg and deno. The desktop app and server builds include them (Windows and Linux); otherwise install them on the machine running CodexJ.
 
 ## Webpage archiving
 
 - Click 🌐︎ (Insert webpage) in the editor toolbar.
-- Enter a URL and click Add Link to archive the live page with SingleFile. It runs in the background; you can save right away and the archive updates when ready.
+- Enter a URL and click Add Link to archive the live page with SingleFile. It runs in the background; keep writing and the archive updates when ready.
 - Or click Import Saved HTML to add a page you saved with the SingleFile browser extension.
 - CodexJ auto-detects Chrome, Edge, or Chromium. Set the `CODEXJ_BROWSER_PATH` environment variable to use a different browser.
 
@@ -175,7 +182,7 @@ Click Sudo Mode in the sidebar, re-enter your password, and click Enable. Click 
 3. Open the journal and click ✦ Create Entry.
 4. Write your content, and optionally add a name and tags.
 5. Add media, songs, webpage archives, or links as needed.
-6. Click Save Entry.
+6. Click Done - your work is saved as you type.
 
 ## Tips
 

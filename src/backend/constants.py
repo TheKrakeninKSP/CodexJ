@@ -36,6 +36,7 @@ WORKSPACE_TABLE_NAME = "workspace"
 JOURNAL_TABLE_NAME = "journal"
 ENTRY_TABLE_NAME = "entry"
 ENTRY_VERSION_TABLE_NAME = "entry_version"
+ENTRY_DRAFT_TABLE_NAME = "entry_draft"
 TAG_TABLE_NAME = "tag"
 MEDIA_TABLE_NAME = "media"
 

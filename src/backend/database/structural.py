@@ -22,6 +22,7 @@ from sqlalchemy.orm import (
 )
 
 from backend.constants import (
+    ENTRY_DRAFT_TABLE_NAME,
     ENTRY_TABLE_NAME,
     ENTRY_VERSION_TABLE_NAME,
     JOURNAL_TABLE_NAME,
@@ -178,8 +179,55 @@ class EntryVersionModel(Base):
     body: Mapped[str] = mapped_column(Text, nullable=False, default="")
     tags: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     media_refs: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    # The rest of the entry's state, so a version can be replayed in full.
+    # NULL on versions recorded before these columns existed ("not recorded").
+    name: Mapped[str | None] = mapped_column(String, nullable=True)
+    custom_metadata: Mapped[str | None] = mapped_column(Text, nullable=True)
+    theme: Mapped[str | None] = mapped_column(Text, nullable=True)
+    date_created: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    timezone: Mapped[str | None] = mapped_column(String, nullable=True)
 
     entry: Mapped["EntryModel"] = relationship(back_populates="versions")
+
+
+class EntryDraftModel(Base):
+    """The working copy of an entry while a client has it checked out.
+
+    Autosaves land here; the entry row keeps the last committed state until a
+    commit copies the draft over (and records a version). A row exists exactly
+    while the entry is checked out - commit deletes it, releasing the checkout.
+    """
+
+    __tablename__ = ENTRY_DRAFT_TABLE_NAME
+
+    entry_id: Mapped[id_type] = mapped_column(
+        String(36), ForeignKey(f"{ENTRY_TABLE_NAME}.id"), primary_key=True
+    )
+    tags: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    name: Mapped[str | None] = mapped_column(String, nullable=True)
+    timezone: Mapped[str | None] = mapped_column(String, nullable=True)
+    body: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    custom_metadata: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    theme: Mapped[str | None] = mapped_column(Text, nullable=True)
+    media_refs: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    date_created: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    # Checkout holder: an id the client generates per page load, plus a
+    # human-readable label ("Firefox on Android") for the conflict dialog.
+    client_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    client_label: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Highest save revision accepted from the holder; older ones are ignored.
+    rev: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    checked_out_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    # Drives the inactivity commit (see commit_stale_entry_drafts).
+    last_saved_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
 
 
 class MediaModel(Base):

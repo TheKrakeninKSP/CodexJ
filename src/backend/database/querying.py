@@ -1,8 +1,9 @@
 # an abstraction layer to query the database
 # SQLite database implementation
 
+import json
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Union
 
 from sqlalchemy import (
@@ -18,6 +19,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.constants import SQLITE_DB_URL
 from backend.database.structural import (
+    EntryDraftModel,
     EntryModel,
     EntryVersionModel,
     JournalModel,
@@ -102,8 +104,8 @@ def get_entry_stats_by_user(
     user_id: id_type | None = None,
 ) -> dict[id_type, tuple[int, int]]:
     """Map user_id -> (entry_count, text_bytes) across all their entries
-    (including binned ones) and saved entry versions. Pass `user_id` to limit
-    the scan to that one user."""
+    (including binned ones), saved entry versions and uncommitted drafts. Pass
+    `user_id` to limit the scan to that one user."""
     user_filter = [] if user_id is None else [WorkspaceModel.user_id == user_id]
     with Session() as session:
         entry_rows = session.execute(
@@ -124,9 +126,29 @@ def get_entry_stats_by_user(
         version_rows = session.execute(
             select(
                 WorkspaceModel.user_id,
-                func.sum(_byte_len(EntryVersionModel.body)),
+                func.sum(
+                    _byte_len(EntryVersionModel.body)
+                    + _byte_len(EntryVersionModel.name)
+                    + _byte_len(EntryVersionModel.custom_metadata)
+                    + _byte_len(EntryVersionModel.theme)
+                ),
             )
             .join(EntryModel, EntryVersionModel.entry_id == EntryModel.id)
+            .join(JournalModel, EntryModel.journal_id == JournalModel.id)
+            .join(WorkspaceModel, JournalModel.workspace_id == WorkspaceModel.id)
+            .where(*user_filter)
+            .group_by(WorkspaceModel.user_id)
+        ).all()
+        draft_rows = session.execute(
+            select(
+                WorkspaceModel.user_id,
+                func.sum(
+                    _byte_len(EntryDraftModel.body)
+                    + _byte_len(EntryDraftModel.custom_metadata)
+                    + _byte_len(EntryDraftModel.tags)
+                ),
+            )
+            .join(EntryModel, EntryDraftModel.entry_id == EntryModel.id)
             .join(JournalModel, EntryModel.journal_id == JournalModel.id)
             .join(WorkspaceModel, JournalModel.workspace_id == WorkspaceModel.id)
             .where(*user_filter)
@@ -137,9 +159,9 @@ def get_entry_stats_by_user(
         owner_id: (count, int(text_bytes or 0))
         for owner_id, count, text_bytes in entry_rows
     }
-    for owner_id, version_bytes in version_rows:
+    for owner_id, extra_bytes in [*version_rows, *draft_rows]:
         count, text_bytes = stats.get(owner_id, (0, 0))
-        stats[owner_id] = (count, text_bytes + int(version_bytes or 0))
+        stats[owner_id] = (count, text_bytes + int(extra_bytes or 0))
     return stats
 
 
@@ -474,9 +496,12 @@ def delete_entry_by_id(entry_id: id_type) -> bool:
         if entry is None:
             return False
 
-        # Saved versions reference the entry (NOT NULL FK), so they go first
+        # Saved versions and the draft reference the entry (NOT NULL FK), so they go first
         session.execute(
             delete(EntryVersionModel).where(EntryVersionModel.entry_id == entry_id)
+        )
+        session.execute(
+            delete(EntryDraftModel).where(EntryDraftModel.entry_id == entry_id)
         )
         session.delete(entry)
         session.commit()
@@ -643,11 +668,18 @@ def media_belongs_to_user(media_id: id_type, user_id: id_type) -> bool:
 
 
 def entry_references_media(resource_path: str) -> bool:
-    """Whether any entry, or saved entry version, references this media URL."""
+    """Whether any entry, uncommitted draft or saved entry version references
+    this media URL."""
     pattern = f'%"{resource_path}"%'
     with Session() as session:
         if session.scalar(
             select(EntryModel.id).where(EntryModel.media_refs.like(pattern))
+        ):
+            return True
+        if session.scalar(
+            select(EntryDraftModel.entry_id).where(
+                EntryDraftModel.media_refs.like(pattern)
+            )
         ):
             return True
         return (
@@ -674,6 +706,20 @@ def get_entry_version_media_refs_for_user(user_id: id_type) -> list[str]:
         )
 
 
+def get_entry_draft_media_refs_for_user(user_id: id_type) -> list[str]:
+    """The media_refs JSON of every uncommitted draft of the user's entries."""
+    with Session() as session:
+        return list(
+            session.scalars(
+                select(EntryDraftModel.media_refs)
+                .join(EntryModel, EntryDraftModel.entry_id == EntryModel.id)
+                .join(JournalModel, EntryModel.journal_id == JournalModel.id)
+                .join(WorkspaceModel, JournalModel.workspace_id == WorkspaceModel.id)
+                .where(WorkspaceModel.user_id == user_id)
+            )
+        )
+
+
 # ── Entry version functions ────────────────────────────────────────────────────
 
 def create_entry_version(
@@ -682,14 +728,24 @@ def create_entry_version(
     tags: str,
     media_refs: str,
     created_at: datetime | None = None,
+    *,
+    name: str | None = None,
+    custom_metadata: str | None = None,
+    theme: str | None = None,
+    date_created: datetime | None = None,
+    timezone: str | None = None,
 ) -> EntryVersionModel:
-    from datetime import timezone
     version = EntryVersionModel(
         entry_id=entry_id,
-        created_at=created_at or datetime.now(timezone.utc),
+        created_at=created_at or utcnow(),
         body=body,
         tags=tags,
         media_refs=media_refs,
+        name=name,
+        custom_metadata=custom_metadata,
+        theme=theme,
+        date_created=date_created,
+        timezone=timezone,
     )
     with Session() as session:
         session.add(version)
@@ -720,3 +776,220 @@ def get_entry_versions(entry_id: id_type) -> list[EntryVersionModel]:
 def get_entry_version_by_id(version_id: id_type) -> EntryVersionModel | None:
     with Session() as session:
         return session.query(EntryVersionModel).filter_by(id=version_id).first()
+
+
+# ── Entry drafts (autosave working copy + checkout) ────────────────────────────
+#
+# While a client edits an entry it holds a checkout: an EntryDraftModel row
+# that its autosaves overwrite. The entry row keeps the last committed state.
+# Committing copies the draft onto the entry, records a version when
+# track-versions is on and something changed, and deletes the draft (which
+# releases the checkout).
+
+# Fields a draft carries and a commit copies onto the entry.
+DRAFT_FIELDS = (
+    "tags",
+    "name",
+    "timezone",
+    "body",
+    "custom_metadata",
+    "theme",
+    "media_refs",
+    "date_created",
+)
+# Fields a version snapshots; a commit records a version when any differ.
+VERSION_FIELDS = (
+    "body",
+    "tags",
+    "media_refs",
+    "name",
+    "custom_metadata",
+    "theme",
+    "date_created",
+    "timezone",
+)
+TRACK_VERSIONS_KEY = "track-versions"
+
+
+class DraftSaveStatus:
+    saved = "saved"
+    # rev not newer than the last accepted one: an older request arriving late.
+    stale = "stale"
+    # Caller doesn't hold the checkout (taken over, or released by a commit).
+    lost = "lost"
+
+
+def _naive_utc(value: datetime | None) -> datetime | None:
+    """Normalise for comparison: SQLite hands datetimes back naive (in UTC)."""
+    if value is None or value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _same_value(a, b) -> bool:
+    if isinstance(a, datetime) or isinstance(b, datetime):
+        return _naive_utc(a) == _naive_utc(b)
+    return a == b
+
+
+def track_versions_enabled(custom_metadata_json: str | None) -> bool:
+    try:
+        metadata = json.loads(custom_metadata_json or "[]")
+    except (TypeError, json.JSONDecodeError):
+        return False
+    return isinstance(metadata, list) and any(
+        isinstance(m, dict)
+        and m.get("key") == TRACK_VERSIONS_KEY
+        and str(m.get("value", "")).lower() in ("true", "1", "yes")
+        for m in metadata
+    )
+
+
+def _commit_draft(session, draft: EntryDraftModel) -> EntryModel | None:
+    """Copy `draft` onto its entry, snapshot a version if due, delete the
+    draft. Runs inside the caller's session; the caller commits."""
+    entry = session.get(EntryModel, draft.entry_id)
+    if entry is not None:
+        changed = False
+        for field in DRAFT_FIELDS:
+            value = getattr(draft, field)
+            if not _same_value(getattr(entry, field), value):
+                setattr(entry, field, value)
+                changed = True
+        if changed:
+            entry.updated_at = utcnow()
+        if track_versions_enabled(entry.custom_metadata):
+            latest = session.scalar(
+                select(EntryVersionModel)
+                .where(EntryVersionModel.entry_id == entry.id)
+                .order_by(EntryVersionModel.created_at.desc())
+                .limit(1)
+            )
+            if latest is None or any(
+                not _same_value(getattr(latest, f), getattr(entry, f))
+                for f in VERSION_FIELDS
+            ):
+                session.add(
+                    EntryVersionModel(
+                        entry_id=entry.id,
+                        created_at=utcnow(),
+                        **{f: getattr(entry, f) for f in VERSION_FIELDS},
+                    )
+                )
+    session.delete(draft)
+    return entry
+
+
+def get_entry_draft(entry_id: id_type) -> EntryDraftModel | None:
+    with Session() as session:
+        return session.get(EntryDraftModel, entry_id)
+
+
+def checkout_entry(
+    entry_id: id_type,
+    client_id: str,
+    client_label: str | None,
+    force: bool = False,
+) -> tuple[EntryDraftModel | None, EntryDraftModel | None]:
+    """Give `client_id` the checkout of an entry.
+
+    Returns (draft, None) on success: the existing draft when the caller
+    already holds it, else a fresh one copied from the entry. Returns
+    (None, holder_draft) when another client holds it and `force` is false.
+    With `force`, the previous holder's draft is committed first, so their
+    session gets its own version.
+    """
+    with Session() as session:
+        draft = session.get(EntryDraftModel, entry_id)
+        if draft is not None and draft.client_id == client_id:
+            draft.client_label = client_label
+            session.commit()
+            return draft, None
+        if draft is not None:
+            if not force:
+                return None, draft
+            _commit_draft(session, draft)
+            session.flush()
+        entry = session.get(EntryModel, entry_id)
+        if entry is None:
+            return None, None
+        now = utcnow()
+        draft = EntryDraftModel(
+            entry_id=entry_id,
+            **{field: getattr(entry, field) for field in DRAFT_FIELDS},
+            client_id=client_id,
+            client_label=client_label,
+            rev=0,
+            checked_out_at=now,
+            last_saved_at=now,
+        )
+        session.add(draft)
+        session.commit()
+        return draft, None
+
+
+def save_entry_draft(
+    entry_id: id_type, client_id: str, rev: int, values: dict
+) -> tuple[str, EntryDraftModel | None]:
+    """Apply an autosave to the caller's draft. Returns (status, draft); on
+    `lost` the draft is whoever holds the entry now (None if nobody)."""
+    with Session() as session:
+        draft = session.get(EntryDraftModel, entry_id)
+        if draft is None or draft.client_id != client_id:
+            return DraftSaveStatus.lost, draft
+        if rev <= draft.rev:
+            return DraftSaveStatus.stale, draft
+        for field, value in values.items():
+            if field not in DRAFT_FIELDS:
+                raise ValueError(f"Not a draft field: {field}")
+            setattr(draft, field, value)
+        draft.rev = rev
+        draft.last_saved_at = utcnow()
+        session.commit()
+        return DraftSaveStatus.saved, draft
+
+
+def commit_entry_draft(
+    entry_id: id_type, client_id: str | None = None
+) -> tuple[bool, EntryModel | None]:
+    """Commit an entry's draft; with `client_id`, only if that client holds it.
+    Returns (ok, entry). ok is True when committed or there was nothing to
+    commit, False when another client holds the checkout."""
+    with Session() as session:
+        draft = session.get(EntryDraftModel, entry_id)
+        if draft is None:
+            return True, session.get(EntryModel, entry_id)
+        if client_id is not None and draft.client_id != client_id:
+            return False, session.get(EntryModel, entry_id)
+        entry = _commit_draft(session, draft)
+        session.commit()
+        if entry is not None:
+            session.refresh(entry)
+        return True, entry
+
+
+def _commit_drafts_where(*conditions) -> int:
+    with Session() as session:
+        drafts = list(session.scalars(select(EntryDraftModel).where(*conditions)))
+        for draft in drafts:
+            _commit_draft(session, draft)
+        session.commit()
+        return len(drafts)
+
+
+def commit_stale_entry_drafts(idle_before: datetime) -> int:
+    """Commit (and release) every draft with no save since `idle_before`."""
+    return _commit_drafts_where(
+        EntryDraftModel.last_saved_at < _naive_utc(idle_before)
+    )
+
+
+def commit_entry_drafts_for_user(user_id: id_type) -> int:
+    """Commit all of a user's drafts (before an export, so it has the latest)."""
+    user_entries = (
+        select(EntryModel.id)
+        .join(JournalModel, EntryModel.journal_id == JournalModel.id)
+        .join(WorkspaceModel, JournalModel.workspace_id == WorkspaceModel.id)
+        .where(WorkspaceModel.user_id == user_id)
+    )
+    return _commit_drafts_where(EntryDraftModel.entry_id.in_(user_entries))

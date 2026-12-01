@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from backend.constants import APP_VERSION, DUMPS_PATH, MEDIA_PATH
 from backend.database.querying import (
+    commit_entry_draft,
     count_entries_in_journal,
     create_entry,
     create_entry_version,
@@ -56,7 +57,7 @@ from backend.models.entry import EntryRestore, EntrySoftDelete, EntryUpdate
 from backend.type_defs import id_type
 from backend.utils.common import utcnow
 from backend.utils.entry_utils import extract_media_refs, remap_entry_links
-from backend.utils.media import build_media_url, delete_media_file
+from backend.utils.media import build_media_url, delete_media_file, entry_media_refs
 
 # Key Derivation
 def derive_dump_key(hashkey: str, username: str) -> str:
@@ -110,7 +111,9 @@ async def soft_delete_entry(entry_id: id_type, *, with_container: bool = False) 
     """Move an entry to the bin. with_container marks it as binned because its
     journal/workspace was binned, so "Restore journal" brings it back."""
     try:
-        entry = get_entry_by_id(entry_id)
+        # Commit any in-progress edit first: the bin shows committed content and
+        # the checkout is released (the editor's next autosave gets 404).
+        _, entry = commit_entry_draft(entry_id)
         if entry is None:
             return False
         journal = get_journal_by_id(entry.journal_id)
@@ -734,12 +737,33 @@ async def import_dump_data(
             update_media_refs_in_body(version_data.body, media_url_map, media_id_map),
             entry_id_map,
         )
+        version_theme = version_data.theme
+        if version_theme is not None and version_theme.audio:
+            version_theme = version_theme.model_copy(
+                update={"audio": media_id_map.get(version_theme.audio, version_theme.audio)}
+            )
         create_entry_version(
             entry_id_map[version_data.entry_id],
             body=json.dumps(version_body),
             tags=json.dumps(version_data.tags),
-            media_refs=json.dumps(extract_media_refs(version_body)),
+            media_refs=json.dumps(
+                entry_media_refs(
+                    user.id,
+                    version_body,
+                    version_theme.audio if version_theme else None,
+                )
+            ),
             created_at=version_data.created_at,
+            # Older dumps lack these: they stay NULL ("not recorded").
+            name=version_data.name,
+            custom_metadata=(
+                json.dumps([m.model_dump() for m in version_data.custom_metadata])
+                if version_data.custom_metadata is not None
+                else None
+            ),
+            theme=json.dumps(version_theme.model_dump()) if version_theme else None,
+            date_created=version_data.date_created,
+            timezone=version_data.timezone,
         )
 
     # ── Tags (scoped to the importing user) ──────────────────────────────

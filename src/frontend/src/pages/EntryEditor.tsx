@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useEditor, EditorContent } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import ImageExt from '@tiptap/extension-image'
@@ -16,7 +16,9 @@ import {
   mediaApi,
   type Tag,
   type MetadataField,
+  type EntryCheckoutHolder,
 } from '../services/api'
+import { useEntryAutosave, type SaveStatus } from '../hooks/useEntryAutosave'
 import { getApiErrorMessage } from '../utils/errors'
 import { getCurrentTimeZone, isoToLocalDateTime } from '../utils/datetime'
 import { entryThemeStyle } from '../utils/entryTheme'
@@ -115,6 +117,44 @@ function hasHideBgAudioFlag(metadata: MetadataField[]): boolean {
 function setHideBgAudioFlag(metadata: MetadataField[], enabled: boolean): MetadataField[] {
   const without = metadata.filter((m) => m.key !== HIDE_BG_AUDIO_KEY)
   return enabled ? [...without, { key: HIDE_BG_AUDIO_KEY, value: 'true' }] : without
+}
+
+function formatAgo(iso: string): string {
+  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000)
+  if (seconds < 60) return 'just now'
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min ago`
+  if (seconds < 86_400) return `${Math.round(seconds / 3600)} h ago`
+  return new Date(iso).toLocaleString()
+}
+
+function describeHolder(holder: EntryCheckoutHolder | null): string {
+  return holder?.client_label || 'another device'
+}
+
+/** Copy text, falling back to execCommand where the Clipboard API is unavailable
+ *  (it needs a secure context, which plain-http LAN access isn't). */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.select()
+    const ok = document.execCommand('copy')
+    area.remove()
+    return ok
+  }
+}
+
+const SAVE_STATUS_LABEL: Record<SaveStatus, string> = {
+  saved: 'Saved',
+  saving: 'Saving…',
+  retrying: 'Unsaved, retrying…',
+  failed: 'Save failed',
 }
 
 // ── Toolbar button ─────────────────────────────────────────────────────────────
@@ -222,7 +262,13 @@ function AudioStartInput({ value, onChange }: {
 
 // ── Main component ─────────────────────────────────────────────────────────────
 
-export default function EntryEditor() {
+/** Remount per entry, so moving between entries starts a fresh checkout. */
+export default function EntryEditorRoute() {
+  const { entryId } = useParams<{ entryId: string }>()
+  return <EntryEditor key={entryId} />
+}
+
+function EntryEditor() {
   const { entryId } = useParams<{ entryId: string }>()
   const [searchParams] = useSearchParams()
   const location = useLocation()
@@ -252,7 +298,6 @@ export default function EntryEditor() {
   const [activeTagSuggestion, setActiveTagSuggestion] = useState(-1)
   const [entryName, setEntryName] = useState('')
   const [customMetadata, setCustomMetadata] = useState<MetadataField[]>([])
-  const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [useCustomDate, setUseCustomDate] = useState(false)
   const [customDate, setCustomDate] = useState('')
@@ -270,12 +315,15 @@ export default function EntryEditor() {
   const [importingWebpage, setImportingWebpage] = useState(false)
   const [webpageUrl, setWebpageUrl] = useState('')
   const [archivingWebpage, setArchivingWebpage] = useState(false)
-  const [pendingMusicLookup, setPendingMusicLookup] = useState(false)
   const [entryTheme, setEntryTheme] = useState<EntryTheme>({})
   const [bgAudioMedia, setBgAudioMedia] = useState<MediaRecord | null>(null)
   const [uploadingBgAudio, setUploadingBgAudio] = useState(false)
   const bgPreviewRef = useRef<HTMLAudioElement | null>(null)
   const [initialContent, setInitialContent] = useState<string | null>(null)
+  // Bumped on every load (open, take over), so the content is (re)applied even
+  // when the HTML is unchanged.
+  const [loadSeq, setLoadSeq] = useState(0)
+  const [copiedUnsaved, setCopiedUnsaved] = useState(false)
 
   // Latest theme for callbacks that outlive a render (uploads, music downloads), so they
   // can tell whether the entry already has a background track.
@@ -347,14 +395,86 @@ export default function EntryEditor() {
     },
   })
 
-  // Track body as HTML string, synced from editor
-  const bodyRef = useRef<string>(initialContent ?? '')
+  // ── Autosave ──────────────────────────────────────────────────────────────────
+
+  // Everything the draft holds. Half-typed tags (tagInput) and an incomplete
+  // custom date are left out until they're committed / valid.
+  const buildPayload = (): EntryUpdate | null => {
+    if (!editor) return null
+    const payload: EntryUpdate = {
+      tags: selectedTags,
+      name: entryName.trim(),
+      timezone: getCurrentTimeZone(),
+      body: editor.getHTML(),
+      custom_metadata: customMetadata.filter((m) => m.key.trim()),
+      theme: {
+        bg_color: entryTheme.bg_color ?? null,
+        font_color: entryTheme.font_color ?? null,
+        audio: entryTheme.audio ?? null,
+        audio_start: entryTheme.audio ? (entryTheme.audio_start ?? null) : null,
+      },
+    }
+    if (useCustomDate && customDate) {
+      const date = new Date(customDate)
+      if (!Number.isNaN(date.getTime())) payload.date_created = date.toISOString()
+    }
+    return payload
+  }
+
+  // Put a loaded working copy (or, read-only, the committed entry) into the editor
+  const applyEntry = (entry: Entry) => {
+    setActiveJournalId(entry.journal_id)
+    setSelectedTags(entry.tags)
+    setTagInput('')
+    setEntryName(entry.name ?? '')
+    setCustomMetadata(entry.custom_metadata)
+    setCustomDate(isoToLocalDateTime(entry.date_created))
+    const rawBody = entry.body as unknown
+    setInitialContent(typeof rawBody === 'string' ? rawBody : deltaToHtml(rawBody))
+    setLoadSeq((n) => n + 1)
+    setEntryTheme(entry.theme ?? {})
+    setBgAudioMedia(null)
+    if (entry.theme?.audio) {
+      mediaApi.getStatus(entry.theme.audio)
+        .then((mr) => setBgAudioMedia(mr.data))
+        .catch(() => {})
+    }
+  }
+
+  const autosave = useEntryAutosave({ entryId, getPayload: buildPayload, onLoad: applyEntry })
+  const { notifyChange, markBaseline, saveNow } = autosave
+  const editable = autosave.checkout.kind === 'held'
+
+  useEffect(() => { editor?.setEditable(editable) }, [editor, editable])
+
+  // Body edits and every other field feed the autosave
   useEffect(() => {
     if (!editor) return
-    const handler = () => { bodyRef.current = editor.getHTML() }
-    editor.on('update', handler)
-    return () => { editor.off('update', handler) }
-  }, [editor])
+    editor.on('update', notifyChange)
+    return () => { editor.off('update', notifyChange) }
+  }, [editor, notifyChange])
+  useEffect(() => {
+    notifyChange()
+  }, [selectedTags, entryName, customMetadata, entryTheme, useCustomDate, customDate, notifyChange])
+
+  // Leaving the editor (Done, Back, sidebar, browser back) commits the draft first
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    autosave.checkout.kind === 'held' && currentLocation.pathname !== nextLocation.pathname)
+  const blockerRef = useRef(blocker)
+  blockerRef.current = blocker
+  const commitDraft = autosave.commit
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return
+    void commitDraft().then((ok) => {
+      const current = blockerRef.current
+      if (current.state !== 'blocked') return
+      if (ok || window.confirm('Your latest changes could not be saved. Leave anyway?')) {
+        current.proceed()
+      } else {
+        current.reset()
+      }
+    })
+  }, [blocker.state, commitDraft])
 
   // Pending webpage media ids — scanned from the live editor HTML
   const [pendingWebpageMediaIds, setPendingWebpageMediaIds] = useState<string[]>([])
@@ -385,36 +505,12 @@ export default function EntryEditor() {
     }
   }, [activeJournal, activeJournalId, activeWorkspaceId, journals])
 
-  useEffect(() => {
-    if (!entryId) return
-    entriesApi.get(entryId).then((r) => {
-      setActiveJournalId(r.data.journal_id)
-      setSelectedTags(r.data.tags)
-      setEntryName(r.data.name ?? '')
-      setCustomMetadata(r.data.custom_metadata)
-      setCustomDate(isoToLocalDateTime(r.data.date_created))
-
-      const rawBody = r.data.body as unknown
-      const html = typeof rawBody === 'string' ? rawBody : deltaToHtml(rawBody)
-      setInitialContent(html)
-      bodyRef.current = html
-
-      if (r.data.theme) {
-        setEntryTheme(r.data.theme)
-        if (r.data.theme.audio) {
-          mediaApi.getStatus(r.data.theme.audio)
-            .then((mr) => setBgAudioMedia(mr.data))
-            .catch(() => {})
-        }
-      }
-    })
-  }, [entryId])
-
-  // When initialContent arrives, load it into the editor
+  // When a loaded copy arrives, put it in the editor and record it as the
+  // autosave baseline (the editor's normalised HTML, so loading isn't a change)
   useEffect(() => {
     if (initialContent === null || !editor) return
     editor.commands.setContent(initialContent)
-    bodyRef.current = initialContent
+    markBaseline()
     setPendingWebpageMediaIds(listPendingWebpageMediaIds(initialContent))
 
     // Re-attach placeholders for songs still downloading (or failed) from an earlier visit -
@@ -430,7 +526,7 @@ export default function EntryEditor() {
       }).catch(() => {})
     }
     return () => { cancelled = true }
-  }, [initialContent, editor])
+  }, [initialContent, loadSeq, editor, markBaseline])
 
   // Songs being downloaded by the server - scanned from the live editor document
   const [pendingDownloadIds, setPendingDownloadIds] = useState<string[]>([])
@@ -550,7 +646,9 @@ export default function EntryEditor() {
             setBgAudioMedia(res.data)
           }
           setCustomMetadata((prev) => setIdentifyAudioFlag(prev, true))
-          setPendingMusicLookup(true)
+          // Media actions save at once; then look the song up
+          const audioId = res.data.id
+          void saveNow().then(() => mediaApi.identifyMusic(audioId).catch(() => {}))
           continue
         }
 
@@ -570,11 +668,12 @@ export default function EntryEditor() {
           chain.insertContent(content)
         }
         chain.run()
+        void saveNow()
       } catch {
         alert('Media upload failed.')
       }
     }
-  }, [editor, entryId])
+  }, [editor, entryId, saveNow])
 
   const handleMediaInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -596,7 +695,8 @@ export default function EntryEditor() {
       })
       setCustomMetadata((prev) => setHideBgAudioFlag(prev, true))
       setCustomMetadata((prev) => setIdentifyAudioFlag(prev, true))
-      setPendingMusicLookup(true)
+      const audioId = res.data.id
+      void saveNow().then(() => mediaApi.identifyMusic(audioId).catch(() => {}))
     } catch {
       setError('Background audio upload failed.')
     } finally {
@@ -623,6 +723,7 @@ export default function EntryEditor() {
       })
       setCustomMetadata((prev) => ensureShowUrlsInlineFlag(prev))
       setShowWebpagePanel(false)
+      void saveNow()
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, 'Failed to import webpage archive.'))
     } finally {
@@ -650,6 +751,7 @@ export default function EntryEditor() {
       setCustomMetadata((prev) => ensureShowUrlsInlineFlag(prev))
       setWebpageUrl('')
       setShowWebpagePanel(false)
+      void saveNow()
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, 'Failed to queue webpage archive.'))
     } finally {
@@ -715,6 +817,7 @@ export default function EntryEditor() {
     }
     setCustomMetadata((prev) => setIdentifyAudioFlag(prev, true))
     setShowMusicPanel(false)
+    void saveNow()
   }
 
   const toggleLinkPanel = () => setShowLinkPanel((prev) => !prev)
@@ -799,63 +902,106 @@ export default function EntryEditor() {
     }
   }
 
-  // ── Save ──────────────────────────────────────────────────────────────────────
+  // ── Checkout notices ──────────────────────────────────────────────────────────
 
-  const save = async () => {
-    setError('')
-    if (!entryId) { setError('No entry to save'); return }
-    if (!activeWorkspaceId) { setError('No workspace selected'); return }
-    const pendingTag = tagInput.trim()
-    const finalTags = pendingTag && !selectedTags.includes(pendingTag)
-      ? [...selectedTags, pendingTag] : selectedTags
+  const copyUnsaved = async () => {
+    if (!editor) return
+    const text = [entryName.trim(), editor.getText()].filter(Boolean).join('\n\n')
+    if (await copyText(text)) setCopiedUnsaved(true)
+  }
 
-    setSaving(true)
-    try {
-      for (const tag of finalTags) {
-        if (!existingTags.find((t) => t.name === tag)) {
-          try {
-            const created = await tagsApi.create(tag)
-            setExistingTags((prev) => [...prev, created.data].sort((a, b) => a.name.localeCompare(b.name)))
-          } catch (err: unknown) {
-            setError(getApiErrorMessage(err, 'Failed to save. Please try again.', { name: 'tag' }))
-            setSaving(false); return
-          }
-        }
-      }
-
-      const body = editor ? editor.getHTML() : bodyRef.current
-      const payload: EntryUpdate = {
-        tags: finalTags,
-        name: entryName.trim(),
-        timezone: getCurrentTimeZone(),
-        body,
-        custom_metadata: customMetadata.filter((m) => m.key.trim()),
-        theme: {
-          bg_color: entryTheme.bg_color ?? null,
-          font_color: entryTheme.font_color ?? null,
-          audio: entryTheme.audio ?? null,
-          audio_start: entryTheme.audio ? (entryTheme.audio_start ?? null) : null,
-        },
-      }
-      if (useCustomDate && customDate) {
-        payload.date_created = new Date(customDate).toISOString()
-      }
-
-      await entriesApi.update(entryId, payload)
-
-      if (pendingMusicLookup) {
-        const mediaIds = extractAudioMediaIds(body)
-        if (mediaIds.length > 0) {
-          void Promise.all(mediaIds.map((id) => mediaApi.identifyMusic(id).catch(() => {})))
-        }
-        setPendingMusicLookup(false)
-      }
-      navigate(`/entries/${entryId}`)
-    } catch (err: unknown) {
-      setError(getApiErrorMessage(err, 'Failed to save. Please try again.'))
-    } finally {
-      setSaving(false)
+  const renderCheckoutNotice = () => {
+    const { checkout } = autosave
+    switch (checkout.kind) {
+      case 'conflict':
+        return (
+          <div className={styles.checkoutNotice} role="alertdialog" aria-labelledby="checkout-notice-title">
+            <p id="checkout-notice-title" className={styles.checkoutNoticeText}>
+              <strong>Being edited on {describeHolder(checkout.holder)}</strong>
+              {checkout.holder && <>, last saved {formatAgo(checkout.holder.last_saved_at)}</>}.
+            </p>
+            <div className={styles.checkoutNoticeActions}>
+              <button type="button" className="btn btn-ghost" onClick={() => void autosave.openReadOnly()}>
+                Open read-only
+              </button>
+              <button type="button" className="btn" onClick={() => void autosave.takeOver()}>
+                Take over
+              </button>
+              <button type="button" className="btn btn-ghost" onClick={() => navigate(-1)}>Cancel</button>
+            </div>
+          </div>
+        )
+      case 'taken':
+        return (
+          <div className={styles.checkoutNotice} role="alert">
+            <p className={styles.checkoutNoticeText}>
+              <strong>Now being edited on {describeHolder(checkout.holder)}.</strong>{' '}
+              This copy is read-only.
+            </p>
+            <div className={styles.checkoutNoticeActions}>
+              <button type="button" className="btn" onClick={() => void autosave.takeOver()}>
+                Take back
+              </button>
+              <button type="button" className="btn btn-ghost" onClick={() => void copyUnsaved()}>
+                {copiedUnsaved ? 'Copied' : 'Copy my unsaved changes'}
+              </button>
+              <button type="button" className="btn btn-ghost"
+                onClick={() => navigate(`/entries/${entryId}`)}>Close</button>
+            </div>
+          </div>
+        )
+      case 'readonly':
+        return (
+          <div className={styles.checkoutNotice}>
+            <p className={styles.checkoutNoticeText}>
+              Read-only: showing the last committed version.
+            </p>
+            <div className={styles.checkoutNoticeActions}>
+              <button type="button" className="btn" onClick={() => void autosave.takeOver()}>
+                Take over
+              </button>
+            </div>
+          </div>
+        )
+      case 'deleted':
+        return (
+          <div className={styles.checkoutNotice} role="alert">
+            <p className={styles.checkoutNoticeText}>This entry was deleted.</p>
+            <div className={styles.checkoutNoticeActions}>
+              <button type="button" className="btn btn-ghost" onClick={() => navigate('/')}>Close</button>
+            </div>
+          </div>
+        )
+      case 'error':
+        return (
+          <div className={styles.checkoutNotice} role="alert">
+            <p className={`error-text ${styles.checkoutNoticeText}`}>{checkout.message}</p>
+          </div>
+        )
+      default:
+        return null
     }
+  }
+
+  const renderSaveStatus = () => {
+    const { checkout, status } = autosave
+    if (checkout.kind === 'loading') return <span className={styles.saveStatus}>Loading…</span>
+    if (checkout.kind !== 'held') return <span className={styles.saveStatus}>Read-only</span>
+    if (status === 'failed') {
+      return (
+        <button type="button" className={`${styles.saveStatus} ${styles.saveStatusFailed}`}
+          title={`${autosave.error || 'Saving failed'} - click to retry`}
+          onClick={autosave.retry}>
+          {SAVE_STATUS_LABEL.failed}
+        </button>
+      )
+    }
+    return (
+      <span title={status === 'retrying' ? autosave.error : undefined}
+        className={`${styles.saveStatus} ${status === 'retrying' ? styles.saveStatusWarn : ''}`}>
+        {SAVE_STATUS_LABEL[status]}
+      </span>
+    )
   }
 
   // ── Toolbar helpers ───────────────────────────────────────────────────────────
@@ -891,7 +1037,9 @@ export default function EntryEditor() {
         className={styles.hiddenFileInput}
         onChange={(e) => void handleMediaInputChange(e)} />
 
-      <div className={styles.header}>
+      {renderCheckoutNotice()}
+
+      <fieldset className={`${styles.header} ${styles.headerFieldset}`} disabled={!editable}>
         <div className={styles.typeRow}>
           <label className="label">Tags</label>
           <div className={styles.tagInputWrap}>
@@ -1067,11 +1215,12 @@ export default function EntryEditor() {
           </div>
         </details>
 
-      </div>
+      </fieldset>
 
       <div className={`paper ${styles.editorWrap} ${stickyToolbar ? styles.editorWrapSticky : ''}`}
         style={editorThemeStyle}>
         <div className={styles.toolbar}>
+          {editable && <>
           <ToolbarBtn title="Bold" active={isActive.bold()} onClick={() => editor?.chain().focus().toggleBold().run()}>
             <strong>B</strong>
           </ToolbarBtn>
@@ -1101,9 +1250,13 @@ export default function EntryEditor() {
           <ToolbarBtn title="Link entry" active={showLinkPanel} onClick={toggleLinkPanel}>§</ToolbarBtn>
           <span className={styles.toolbarSep} />
           <ToolbarBtn title="Clear formatting" onClick={() => editor?.chain().focus().clearNodes().unsetAllMarks().run()}>✕</ToolbarBtn>
+          </>}
+          <div className={styles.saveStatusSlot} role="status" aria-live="polite">
+            {renderSaveStatus()}
+          </div>
         </div>
 
-        {showWebpagePanel && (
+        {editable && showWebpagePanel && (
           <div className={styles.webpageBar} role="group" aria-label="Insert webpage">
             <input className={styles.webpageUrlInput} autoFocus
               type="url" placeholder="Paste a URL to archive…" aria-label="Webpage URL to archive"
@@ -1125,12 +1278,12 @@ export default function EntryEditor() {
           </div>
         )}
 
-        {showMusicPanel && entryId && (
+        {editable && showMusicPanel && entryId && (
           <MusicTagPanel entryId={entryId} onQueued={handleMusicQueued}
             onClose={() => { setShowMusicPanel(false); editor?.commands.focus() }} />
         )}
 
-        {showLinkPanel && (
+        {editable && showLinkPanel && (
           <section className={styles.linkBar} aria-label="Link another entry">
             <div className={styles.linkSearchRow}>
                             <input className={styles.linkSearchInput} autoFocus
@@ -1175,6 +1328,7 @@ export default function EntryEditor() {
 
         <input className={styles.nameInput} placeholder="Name" aria-label="Entry name"
           title="Leave empty to name the entry after its date"
+          disabled={!editable}
           value={entryName} onChange={(e) => setEntryName(e.target.value)}
           onKeyDown={(e) => {
             // Enter moves on to the body, like leaving a document title
@@ -1187,8 +1341,10 @@ export default function EntryEditor() {
 
       <div className={styles.actions}>
         <button className="btn btn-ghost" onClick={() => navigate(-1)}>← Back</button>
-        <button className="btn" onClick={() => void save()} disabled={saving}>
-          {saving ? 'Saving…' : 'Save Entry'}
+        {/* Navigating away commits the draft (see the blocker above) */}
+        <button className="btn" onClick={() => navigate(`/entries/${entryId}`)}
+          disabled={blocker.state === 'blocked'}>
+          {blocker.state === 'blocked' ? 'Saving…' : 'Done'}
         </button>
       </div>
     </div>
