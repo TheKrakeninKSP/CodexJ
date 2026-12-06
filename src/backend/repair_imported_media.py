@@ -227,6 +227,11 @@ def repair(dump: dict, user_id: str, *, apply: bool) -> RepairReport:
                 content = base64.b64decode(item.content_base64) if item.content_base64 else None
 
                 candidates = by_hash.get(_sha256(content)) if content else None
+                if candidates and any(m.id == item.id for m in candidates):
+                    # The dump's own media row is still here (the account was never
+                    # re-imported, or this media survived): its links already work.
+                    report.media_matched += 1
+                    continue
                 if candidates:
                     # Identical content uploaded more than once: any copy is the same
                     # file, but prefer the one imported under the same name.
@@ -265,8 +270,10 @@ def repair(dump: dict, user_id: str, *, apply: bool) -> RepairReport:
                     counter = {"entry": "entries", "draft": "drafts", "version": "versions"}[kind]
                     setattr(report, counter, getattr(report, counter) + 1)
                 body = row.body or ""
+                # id_map only holds remapped ids (a dump media whose row is still here
+                # is skipped above), so an old id left in a body is a real leftover.
                 if (old_marker and old_marker in body) or any(
-                    f'"{i}' in body for i in id_map
+                    f'"{i}' in body for i in id_map if id_map[i] != i
                 ):
                     report.still_broken.append(f"{kind} {_entry_id(kind, row)}")
 

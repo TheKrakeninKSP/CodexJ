@@ -154,3 +154,31 @@ async def test_repair_skips_unreferenced_dump_media(client, make_entry):
     assert report.media_restored == []
     assert len(report.media_unreferenced) == 1
     assert report.entries == 0
+
+
+@pytest.mark.asyncio
+async def test_repair_leaves_original_account_alone(client, make_entry):
+    """The DB holds the dump's own account (same user and media ids): nothing to do."""
+    entry_id = make_entry
+    upload = await client.post(
+        "/media/upload",
+        data={"entry_id": entry_id},
+        files={"file": ("Some page.png", CONTENT, "image/png")},
+    )
+    user_id = _user_id(upload)
+    media = upload.json()
+    url = media["resource_path"]
+    _set_body(
+        entry_id,
+        f'<div data-type="webpage" data-media-id="{media["id"]}" data-src="{url}"></div>',
+    )
+    dump = _dump("Some page.png")
+    dump["user"]["id"] = user_id
+    dump["media"][0]["id"] = media["id"]
+    dump["media"][0]["stored_filename"] = media["stored_filename"]
+
+    report = repair(dump, user_id, apply=True)
+    assert report.media_matched == 1
+    assert report.media_restored == []
+    assert report.entries == 0
+    assert report.still_broken == []
