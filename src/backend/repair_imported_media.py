@@ -8,13 +8,19 @@ Before 6c798e7, importing a dump remapped media URLs only in legacy Quill Delta
 bodies. TipTap HTML bodies kept the dump account's URLs
 (/media/<old-user-id>/<old-file>) and data-media-id values, while the media files
 themselves were imported under new ids and filenames - so the embeds point at
-files that don't exist.
+files that don't exist. Their media_refs named the old files too, so Trim Media
+(also run by every export) then deleted the imported media as unreferenced.
 
-This decrypts the original dump (prompting for its hashkey), pairs each dump media
-with the imported file by SHA-256 of its content, and rewrites src / data-src /
-data-media-id and media_refs in the user's entries, drafts and versions (binned
-ones included). Entries written after the import are untouched unless they
-contain old-account URLs. Idempotent: re-running finds nothing left to change.
+This decrypts the original dump (prompting for its hashkey) and, for each dump media:
+  - if an imported copy is still there (same SHA-256 content), maps onto it;
+  - otherwise, if some entry still references it, writes the file back from the
+    dump and recreates its media row on that entry;
+  - otherwise (nothing references it) leaves it out - Trim Media would only
+    delete it again.
+Then it rewrites src / data-src / data-media-id and media_refs in the user's
+entries, drafts and versions (binned ones included). Entries written after the
+import are untouched unless they contain old-account URLs. Idempotent:
+re-running finds nothing left to change.
 
 With --apply it first writes a copy of the DB next to it
 (<db>.pre-media-repair-<timestamp>.db). Stop the server while applying, so an
@@ -29,6 +35,7 @@ import json
 import os
 import sqlite3
 import sys
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -48,6 +55,9 @@ from backend.database.structural import (
     engine,
     run_migrations,
 )
+from backend.models.data_management import DumpMedia
+from backend.type_defs import new_id
+from backend.utils.common import utcnow
 from backend.utils.data_management import (
     derive_dump_key,
     read_dump_meta,
@@ -60,9 +70,15 @@ from backend.utils.media import build_media_url
 
 @dataclass
 class RepairReport:
+    """What a repair run found and changed (or, in a dry run, would change)."""
+
     media_matched: int = 0
-    # Dump media with no imported file of identical content (e.g. trimmed since).
-    media_unmatched: list[str] = field(default_factory=list)
+    # Dump media written back from the dump: "<name> -> entry <id>".
+    media_restored: list[str] = field(default_factory=list)
+    # Dump media no entry references, so not restored.
+    media_unreferenced: list[str] = field(default_factory=list)
+    # Dump media that is referenced but has no content in the dump.
+    media_missing: list[str] = field(default_factory=list)
     entries: int = 0
     drafts: int = 0
     versions: int = 0
@@ -86,8 +102,9 @@ def _user_media(session, user_id: str) -> list[MediaModel]:
     )
 
 
-def _user_entry_ids(session, user_id: str) -> list[str]:
-    return list(
+def _user_rows(session, user_id: str) -> list[tuple[str, object]]:
+    """(kind, row) for every entry, draft and version of the user, entries first."""
+    entry_ids = list(
         session.scalars(
             select(EntryModel.id)
             .join(JournalModel, EntryModel.journal_id == JournalModel.id)
@@ -95,43 +112,55 @@ def _user_entry_ids(session, user_id: str) -> list[str]:
             .where(WorkspaceModel.user_id == user_id)
         )
     )
+    rows: list[tuple[str, object]] = []
+    for kind, model in (
+        ("entry", EntryModel),
+        ("draft", EntryDraftModel),
+        ("version", EntryVersionModel),
+    ):
+        column = model.id if model is EntryModel else model.entry_id
+        rows += [(kind, r) for r in session.scalars(select(model).where(column.in_(entry_ids)))]
+    return rows
 
 
-def build_maps(
-    dump: dict, user_id: str, user_media: list[MediaModel], report: RepairReport
-) -> tuple[dict[str, str], dict[str, str]]:
-    """Pair dump media with imported media by content; return (url_map, id_map)."""
-    by_hash: dict[str, list[MediaModel]] = {}
-    for media in user_media:
-        path = os.path.join(MEDIA_PATH, str(user_id), media.stored_filename)
-        if os.path.exists(path):
-            by_hash.setdefault(_sha256(Path(path).read_bytes()), []).append(media)
+def _entry_id(kind: str, row) -> str:
+    return row.id if kind == "entry" else row.entry_id
 
-    old_user_id = dump["user"]["id"]
-    url_map: dict[str, str] = {}
-    id_map: dict[str, str] = {}
-    for item in dump.get("media", []):
-        content = item.get("content_base64")
-        candidates = by_hash.get(_sha256(base64.b64decode(content))) if content else None
-        if not candidates:
-            report.media_unmatched.append(
-                f"{item.get('original_filename')} ({item.get('stored_filename')})"
-            )
-            continue
-        # Identical content uploaded more than once: any copy is the same file, but
-        # prefer the one imported under the same name.
-        new = next(
-            (m for m in candidates if m.original_filename == item.get("original_filename")),
-            candidates[0],
-        )
-        new_url = build_media_url(user_id, new.stored_filename)
-        old_name = item["stored_filename"]
-        # Both URL forms a dump may embed: relative, and pre-2.1.1 absolute.
-        url_map[build_media_url(old_user_id, old_name)] = new_url
-        url_map[f"http://localhost:8128/media/{old_user_id}/{old_name}"] = new_url
-        id_map[item["id"]] = new.id
-        report.media_matched += 1
-    return url_map, id_map
+
+def _old_urls(old_user_id: str, stored_filename: str) -> list[str]:
+    """Both URL forms a dump may embed: relative, and pre-2.1.1 absolute."""
+    return [
+        build_media_url(old_user_id, stored_filename),
+        f"http://localhost:8128/media/{old_user_id}/{stored_filename}",
+    ]
+
+
+def _referencing_entry(rows, keys: list[str]) -> str | None:
+    """Id of the first entry whose (or whose draft's / version's) body mentions a key."""
+    for kind, row in rows:
+        body = row.body or ""
+        if any(key in body for key in keys):
+            return _entry_id(kind, row)
+    return None
+
+
+def _restore_row(item: DumpMedia, entry_id: str) -> tuple[MediaModel, bytes]:
+    """A new media row for a dump media, and the file content to write for it."""
+    _, ext = os.path.splitext(item.stored_filename)
+    content = base64.b64decode(item.content_base64)
+    media = MediaModel(
+        id=new_id(),
+        entry_id=entry_id,
+        original_filename=item.original_filename,
+        stored_filename=f"{uuid.uuid4().hex}{ext}",
+        media_type=getattr(item.media_type, "value", item.media_type),
+        file_size=len(content),
+        status=getattr(item.status, "value", item.status),
+        error_message=item.error_message,
+        custom_metadata=json.dumps(item.custom_metadata or {}),
+        created_at=item.created_at or utcnow(),
+    )
+    return media, content
 
 
 def _audio_url(theme_json: str | None, id_map: dict, media_files: dict, user_id: str):
@@ -174,42 +203,82 @@ def _repair_row(row, url_map, id_map, media_files, user_id) -> bool:
 
 def repair(dump: dict, user_id: str, *, apply: bool) -> RepairReport:
     report = RepairReport()
-    # Imported into the same account id: old URLs are indistinguishable from live ones.
-    old_marker = (
-        f"/media/{dump['user']['id']}/" if dump["user"]["id"] != user_id else None
-    )
+    old_user_id = dump["user"]["id"]
+    url_map: dict[str, str] = {}
+    id_map: dict[str, str] = {}
+    written: list[str] = []
+
     with Session() as session:
         user_media = _user_media(session, user_id)
-        url_map, id_map = build_maps(dump, user_id, user_media, report)
         media_files = {m.id: m.stored_filename for m in user_media}
-        old_ids = set(id_map)
+        rows = _user_rows(session, user_id)
 
-        entry_ids = _user_entry_ids(session, user_id)
-        groups = (
-            ("entry", "entries", select(EntryModel).where(EntryModel.id.in_(entry_ids))),
-            (
-                "draft",
-                "drafts",
-                select(EntryDraftModel).where(EntryDraftModel.entry_id.in_(entry_ids)),
-            ),
-            (
-                "version",
-                "versions",
-                select(EntryVersionModel).where(EntryVersionModel.entry_id.in_(entry_ids)),
-            ),
-        )
-        for kind, counter, query in groups:
-            for row in session.scalars(query):
+        by_hash: dict[str, list[MediaModel]] = {}
+        for media in user_media:
+            path = os.path.join(MEDIA_PATH, str(user_id), media.stored_filename)
+            if os.path.exists(path):
+                by_hash.setdefault(_sha256(Path(path).read_bytes()), []).append(media)
+
+        try:
+            for raw in dump.get("media", []):
+                item = DumpMedia(**raw)
+                label = f"{item.original_filename} ({item.stored_filename})"
+                old_urls = _old_urls(old_user_id, item.stored_filename)
+                content = base64.b64decode(item.content_base64) if item.content_base64 else None
+
+                candidates = by_hash.get(_sha256(content)) if content else None
+                if candidates:
+                    # Identical content uploaded more than once: any copy is the same
+                    # file, but prefer the one imported under the same name.
+                    new = next(
+                        (m for m in candidates if m.original_filename == item.original_filename),
+                        candidates[0],
+                    )
+                    report.media_matched += 1
+                else:
+                    entry_id = _referencing_entry(rows, old_urls + [item.id])
+                    if entry_id is None:
+                        report.media_unreferenced.append(label)
+                        continue
+                    if content is None:
+                        report.media_missing.append(label)
+                        continue
+                    new, data = _restore_row(item, entry_id)
+                    report.media_restored.append(f"{label} -> entry {entry_id}")
+                    media_files[new.id] = new.stored_filename
+                    if apply:
+                        user_dir = os.path.join(MEDIA_PATH, str(user_id))
+                        os.makedirs(user_dir, exist_ok=True)
+                        path = os.path.join(user_dir, new.stored_filename)
+                        Path(path).write_bytes(data)
+                        written.append(path)
+                        session.add(new)
+
+                for url in old_urls:
+                    url_map[url] = build_media_url(user_id, new.stored_filename)
+                id_map[item.id] = new.id
+
+            # Imported into the same account id: old URLs look just like live ones.
+            old_marker = f"/media/{old_user_id}/" if old_user_id != user_id else None
+            for kind, row in rows:
                 if _repair_row(row, url_map, id_map, media_files, user_id):
+                    counter = {"entry": "entries", "draft": "drafts", "version": "versions"}[kind]
                     setattr(report, counter, getattr(report, counter) + 1)
                 body = row.body or ""
-                if (old_marker and old_marker in body) or any(f'"{i}' in body for i in old_ids):
-                    report.still_broken.append(f"{kind} {getattr(row, 'entry_id', row.id)}")
+                if (old_marker and old_marker in body) or any(
+                    f'"{i}' in body for i in id_map
+                ):
+                    report.still_broken.append(f"{kind} {_entry_id(kind, row)}")
 
-        if apply:
-            session.commit()
-        else:
+            if apply:
+                session.commit()
+            else:
+                session.rollback()
+        except BaseException:
             session.rollback()
+            for path in written:
+                Path(path).unlink(missing_ok=True)
+            raise
     return report
 
 
@@ -225,7 +294,15 @@ def _backup_db() -> Path:
     return backup
 
 
+def _print_list(title: str, items: list[str]) -> None:
+    if items:
+        print(f"{title} ({len(items)}):")
+        for item in items:
+            print(f"  {item}")
+
+
 def main(argv: list[str] | None = None) -> int:
+    """Decrypt the dump, run the repair for the named user, print the report."""
     parser = argparse.ArgumentParser(prog="python -m backend.repair_imported_media")
     parser.add_argument("dump", help="the dump file the account was imported from")
     parser.add_argument("username", help="the account the dump was imported into")
@@ -254,20 +331,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"DB backup written to {_backup_db()}")
     report = repair(dump, user.id, apply=args.apply)
 
-    print(f"Media matched by content: {report.media_matched}")
-    if report.media_unmatched:
-        print(f"Dump media with no imported copy ({len(report.media_unmatched)}):")
-        for name in report.media_unmatched:
-            print(f"  {name}")
+    verb = "Restored" if args.apply else "Would restore"
+    print(f"Media still present, matched by content: {report.media_matched}")
+    _print_list(f"{verb} from the dump", report.media_restored)
+    _print_list("Not restored - no entry references them", report.media_unreferenced)
+    _print_list("Referenced but missing from the dump", report.media_missing)
     verb = "Repaired" if args.apply else "Would repair"
     print(
         f"{verb}: {report.entries} entries, {report.drafts} drafts, "
         f"{report.versions} versions"
     )
-    if report.still_broken:
-        print(f"Still referencing the dump account's media ({len(report.still_broken)}):")
-        for item in report.still_broken:
-            print(f"  {item}")
+    _print_list("Still referencing the dump account's media", report.still_broken)
     if not args.apply:
         print("Dry run - nothing written. Re-run with --apply to save.")
     return 0
