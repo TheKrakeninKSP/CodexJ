@@ -811,11 +811,15 @@ function EntryEditor() {
       downloadStatus: media.status === 'pending' ? 'pending' : null,
       downloadLabel: label,
     }).run()
-    // A tagged song is the entry's soundtrack: it becomes the background track (replacing
-    // any other), hidden from the body and autoplayed from the reader's title header.
-    setEntryTheme((prev) => ({ ...prev, audio: media.id, audio_start: null }))
-    setBgAudioMedia(media)
-    setCustomMetadata((prev) => setHideBgAudioFlag(setIdentifyAudioFlag(prev, true), true))
+    // With no background track yet, a tagged song becomes it: hidden from the body and
+    // autoplayed from the reader's title header. An existing background (and its hide
+    // setting) is left alone - use "Set as background" on the block to switch.
+    if (!entryThemeRef.current.audio) {
+      setEntryTheme((prev) => ({ ...prev, audio: media.id, audio_start: null }))
+      setBgAudioMedia(media)
+      setCustomMetadata((prev) => setHideBgAudioFlag(prev, true))
+    }
+    setCustomMetadata((prev) => setIdentifyAudioFlag(prev, true))
     setShowMusicPanel(false)
     void saveNow()
   }
