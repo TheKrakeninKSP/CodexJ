@@ -1,4 +1,5 @@
 import type { MediaRecord } from '../services/api'
+import { deltaToHtml } from './deltaToHtml'
 
 export type WebpageEmbedValue = {
   src: string
@@ -59,12 +60,15 @@ function nodeToEmbed(el: Element): WebpageEmbedValue | null {
   return { src, source_url: sourceUrl, title, media_id: mediaId, status, error_message: errorMessage }
 }
 
-// Accepts both HTML string (new format) and legacy Delta object (old format).
-// Returns [] for legacy bodies — the reader will show no webpage section cards.
+// Accepts both HTML string (new format) and legacy Delta object (old format), which
+// is converted the same way the reader renders it. The reader strips webpage embeds
+// from the body unless "show URLs inline" is on and lists these instead, so missing
+// one here hides it entirely.
 export function extractWebpageEmbeds(body: unknown): WebpageEmbedValue[] {
-  if (typeof body !== 'string') return []
+  const html = typeof body === 'string' ? body : deltaToHtml(body)
+  if (!html) return []
 
-  const doc = new DOMParser().parseFromString(body, 'text/html')
+  const doc = new DOMParser().parseFromString(html, 'text/html')
   const nodes = doc.querySelectorAll('div[data-type="webpage"]')
   const embeds: WebpageEmbedValue[] = []
   const seen = new Set<string>()
