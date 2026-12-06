@@ -348,19 +348,6 @@
   cursor: default;
 }
 
-.commandRowActive {
-  background: var(--surface-active);
-  border-color: var(--border);
-}
-
-.commandSectionToggle {
-  font-weight: 600;
-}
-
-.commandSubRow {
-  margin-left: 0.75rem;
-}
-
 .commandRowDanger {
   color: var(--danger);
 }
@@ -370,10 +357,6 @@
   text-align: center;
   font-size: 0.78rem;
   color: var(--text-muted);
-}
-
-.commandRowActive .commandIcon {
-  color: var(--accent);
 }
 
 .commandRowDanger .commandIcon,

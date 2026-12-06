@@ -195,7 +195,9 @@ React Router v7 SPA. Route layout:
   - `/bin`, `/help`
   - `/admin` → `AdminDashboard` (redirects home unless `isAdmin`)
 
-**Mini player.** `components/MiniPlayer.tsx` (in `AppLayout`) watches every `<audio>`/`<video>`: one torn down mid-play by a route change resumes in a floating `MediaCard`; once the page shows an element with the same src it hands playback back (`utils/mediaHandoff.ts` lets the reader's background autoplay stand aside). The reader shows a hidden-from-body background track as a `MediaCard` in the title header.
+**Mini player.** `components/MiniPlayer.tsx` (in `AppLayout`) watches every `<audio>`/`<video>`: one torn down mid-play by a route change resumes in a floating `MediaCard`; once the page shows an element with the same src it hands playback back (`utils/mediaHandoff.ts` lets the reader's background autoplay stand aside). Hand-off is skipped when `editorPrefsStore.continuePlayback` is off (Settings). The reader shows a hidden-from-body background track as a `MediaCard` in the title header.
+
+**Settings.** `components/SettingsModal.tsx`, opened from the sidebar's Settings row: theme (also saved to the account via `authApi.updatePreferences`), reader/editor width, keep-playing and sticky toolbar (`editorPrefsStore`, persisted locally).
 
 State is managed with Zustand stores (`authStore`, `themeStore`, `workspaceStore`, `editorPrefsStore`). `authStore` persists token/username to `localStorage` (key `codexj-auth`) but excludes `isPrivilegedMode`. All API calls go through the single Axios instance in `services/api.ts`, which attaches the Bearer token and auto-logs out on 401.
 

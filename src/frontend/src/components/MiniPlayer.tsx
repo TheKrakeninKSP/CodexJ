@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import MediaCard from './MediaCard'
+import { useEditorPrefsStore } from '../stores/editorPrefsStore'
 import { markHandedBack, normalizeMediaSrc, setMiniPlayerSrc } from '../utils/mediaHandoff'
 import styles from './MiniPlayer.module.css'
 
@@ -18,6 +19,8 @@ import styles from './MiniPlayer.module.css'
  * While the card holds a track, the page is watched for an element with the same source
  * (you went back to the entry, or opened it in the editor): that element is cued to the
  * card's position and takes over playback, and the card closes.
+ *
+ * Off when the user turns off "Keep playing after leaving an entry" in Settings.
  *
  * Optional hints on the in-page element: data-media-title, data-media-cover (image URL).
  */
@@ -97,6 +100,8 @@ export default function MiniPlayer() {
           unwatch()
           const raw = el.currentSrc || el.src
           if (!tornDown || !raw) return
+          // Settings → "Keep playing after leaving an entry"
+          if (!useEditorPrefsStore.getState().continuePlayback) return
           const src = normalizeMediaSrc(raw)
           setTrack({
             src,

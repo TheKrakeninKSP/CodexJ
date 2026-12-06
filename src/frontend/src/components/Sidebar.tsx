@@ -14,10 +14,8 @@ import {
   type Workspace,
 } from '../services/api'
 import { getApiErrorMessage } from '../utils/errors'
-import { themeOptions, type ThemeName } from '../theme'
-import { useThemeStore } from '../stores/themeStore'
-import { useEditorPrefsStore, CONTENT_WIDTH_MAP, type ContentWidth } from '../stores/editorPrefsStore'
 import AccountStatsModal from './AccountStatsModal'
+import SettingsModal from './SettingsModal'
 import styles from './Sidebar.module.css'
 
 type SidebarProps = {
@@ -33,8 +31,6 @@ export default function Sidebar({ mobileOpen = false }: SidebarProps) {
   const isPrivilegedMode = useAuthStore((s) => s.isPrivilegedMode)
   const isAdmin = useAuthStore((s) => s.isAdmin)
   const setPrivilegedMode = useAuthStore((s) => s.setPrivilegedMode)
-  const theme = useThemeStore((s) => s.theme)
-  const setTheme = useThemeStore((s) => s.setTheme)
   const {
     workspaces, setWorkspaces,
     activeWorkspace, setActiveWorkspace,
@@ -70,13 +66,9 @@ export default function Sidebar({ mobileOpen = false }: SidebarProps) {
   const [savingRename, setSavingRename] = useState(false)
   const [appVersion, setAppVersion] = useState('')
   const [binCount, setBinCount] = useState(0)
-  const [themeError, setThemeError] = useState('')
-  const [savingTheme, setSavingTheme] = useState(false)
-  const [showAppearanceSection, setShowAppearanceSection] = useState(false)
-  const [showEditorSection, setShowEditorSection] = useState(false)
+  const [showSettings, setShowSettings] = useState(false)
   const [exportSuccess, setExportSuccess] = useState<string | null>(null)
   const [showAccountStats, setShowAccountStats] = useState(false)
-  const { contentWidth, stickyToolbar, setContentWidth, setStickyToolbar } = useEditorPrefsStore()
 
   // Journal move state
   const [movingJournalId, setMovingJournalId] = useState<string | null>(null)
@@ -510,23 +502,6 @@ export default function Sidebar({ mobileOpen = false }: SidebarProps) {
     }
   }
 
-  const handleThemeChange = async (nextTheme: ThemeName) => {
-    if (nextTheme === theme || savingTheme) return
-
-    const previousTheme = theme
-    setTheme(nextTheme)
-    setThemeError('')
-    setSavingTheme(true)
-    try {
-      await authApi.updatePreferences({ theme: nextTheme })
-    } catch (err: unknown) {
-      setTheme(previousTheme)
-      setThemeError(getApiErrorMessage(err, 'Could not update theme.'))
-    } finally {
-      setSavingTheme(false)
-    }
-  }
-
   return (
     <aside className={`${styles.sidebar} ${isPrivilegedMode ? styles.sidebarPrivileged : ''} ${mobileOpen ? styles.sidebarMobileOpen : ''}`}>
       <div className={styles.brand}>
@@ -801,90 +776,15 @@ export default function Sidebar({ mobileOpen = false }: SidebarProps) {
         <div className={styles.commandSection}>
           <button
             type="button"
-            className={`${styles.commandRow} ${styles.commandSectionToggle}`}
-            onClick={() => setShowAppearanceSection((prev) => !prev)}
-            aria-expanded={showAppearanceSection}
+            className={styles.commandRow}
+            onClick={() => setShowSettings(true)}
+            aria-haspopup="dialog"
           >
-            <span className={styles.commandIcon} aria-hidden="true">
-              {showAppearanceSection ? '▾' : '▸'}
-            </span>
-            <span className={styles.commandText}>Theme</span>
-            <span className={styles.commandMeta}>{themeOptions.find((option) => option.value === theme)?.label}</span>
+            <span className={styles.commandIcon} aria-hidden="true">⚙︎</span>
+            <span className={styles.commandText}>Settings</span>
           </button>
-          {showAppearanceSection && (
-            <div className={styles.commandList} role="list">
-              {themeOptions.map((option) => {
-                const active = option.value === theme
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    className={`${styles.commandRow} ${styles.commandSubRow} ${active ? styles.commandRowActive : ''}`}
-                    onClick={() => void handleThemeChange(option.value as ThemeName)}
-                    disabled={savingTheme}
-                    aria-pressed={active}
-                  >
-                    <span className={styles.commandIcon} aria-hidden="true">
-                      {active ? '●' : '○'}
-                    </span>
-                    <span className={styles.commandText}>{option.label}</span>
-                    {active && <span className={styles.commandMeta}>Current</span>}
-                  </button>
-                )
-              })}
-            </div>
-          )}
-          {themeError && <p className="error-text">{themeError}</p>}
         </div>
-
-        <div className={styles.commandSection}>
-          <button
-            type="button"
-            className={`${styles.commandRow} ${styles.commandSectionToggle}`}
-            onClick={() => setShowEditorSection((prev) => !prev)}
-            aria-expanded={showEditorSection}
-          >
-            <span className={styles.commandIcon} aria-hidden="true">
-              {showEditorSection ? '▾' : '▸'}
-            </span>
-            <span className={styles.commandText}>Editor</span>
-            <span className={styles.commandMeta}>{contentWidth}</span>
-          </button>
-          {showEditorSection && (
-            <div className={styles.commandList} role="list">
-              <div className={styles.editorWidthRow}>
-                {(['Narrow', 'Medium', 'Wide', 'Full'] as ContentWidth[]).map((w) => (
-                  <button
-                    key={w}
-                    type="button"
-                    className={`${styles.commandRow} ${styles.commandSubRow} ${contentWidth === w ? styles.commandRowActive : ''}`}
-                    onClick={() => setContentWidth(w)}
-                    aria-pressed={contentWidth === w}
-                    title={`${CONTENT_WIDTH_MAP[w]} max width`}
-                  >
-                    <span className={styles.commandIcon} aria-hidden="true">
-                      {contentWidth === w ? '●' : '○'}
-                    </span>
-                    <span className={styles.commandText}>{w[0].toUpperCase() + w.slice(1)}</span>
-                    <span className={styles.commandMeta}>{CONTENT_WIDTH_MAP[w]}</span>
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  className={`${styles.commandRow} ${styles.commandSubRow} ${stickyToolbar ? styles.commandRowActive : ''}`}
-                  onClick={() => setStickyToolbar(!stickyToolbar)}
-                  aria-pressed={stickyToolbar}
-                >
-                  <span className={styles.commandIcon} aria-hidden="true">
-                    {stickyToolbar ? '●' : '○'}
-                  </span>
-                  <span className={styles.commandText}>Sticky Toolbar</span>
-                  <span className={styles.commandMeta}>{stickyToolbar ? 'On' : 'Off'}</span>
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
+        {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
 
         <div className={styles.commandSection}>
           <p className={styles.commandSectionLabel}>Actions</p>

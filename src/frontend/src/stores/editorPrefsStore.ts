@@ -13,8 +13,11 @@ export const CONTENT_WIDTH_MAP: Record<ContentWidth, string> = {
 interface EditorPrefsState {
   contentWidth: ContentWidth
   stickyToolbar: boolean
+  /** Keep an entry's media playing in the mini player after navigating away */
+  continuePlayback: boolean
   setContentWidth: (w: ContentWidth) => void
   setStickyToolbar: (v: boolean) => void
+  setContinuePlayback: (v: boolean) => void
 }
 
 export const useEditorPrefsStore = create<EditorPrefsState>()(
@@ -22,8 +25,10 @@ export const useEditorPrefsStore = create<EditorPrefsState>()(
     (set) => ({
       contentWidth: 'Medium',
       stickyToolbar: false,
+      continuePlayback: true,
       setContentWidth: (w) => set({ contentWidth: w }),
       setStickyToolbar: (v) => set({ stickyToolbar: v }),
+      setContinuePlayback: (v) => set({ continuePlayback: v }),
     }),
     { name: 'codexj-editor-prefs' },
   ),
