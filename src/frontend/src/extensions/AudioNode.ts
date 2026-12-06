@@ -168,13 +168,26 @@ export const AudioNode = Node.create<AudioNodeOptions>({
         margin: '0.85rem 0',
       })
       audio.style.margin = '0'
-      const isBackground = !!node.attrs.isBackground
-      wrapper.append(
-        audio,
-        renderBackgroundToggle(isBackground, () => onSetBackground(mediaId, !isBackground)),
-      )
+      let isBackground = !!node.attrs.isBackground
+      let toggle = renderBackgroundToggle(isBackground, () => onSetBackground(mediaId, !isBackground))
+      wrapper.append(audio, toggle)
       return {
         dom: wrapper,
+        // Background on/off only redraws the toggle: replacing the whole view would swap
+        // out the <audio> element and stop it mid-play.
+        update: (next) => {
+          if (next.type !== node.type || next.attrs.src !== node.attrs.src
+            || next.attrs.mediaId !== mediaId || next.attrs.downloadStatus
+            || next.attrs.originalFilename !== node.attrs.originalFilename) return false
+          const nextIsBackground = !!next.attrs.isBackground
+          if (nextIsBackground !== isBackground) {
+            isBackground = nextIsBackground
+            const fresh = renderBackgroundToggle(isBackground, () => onSetBackground(mediaId, !isBackground))
+            toggle.replaceWith(fresh)
+            toggle = fresh
+          }
+          return true
+        },
         // Let the toggle and the player's own controls receive their events.
         stopEvent: (event: Event) =>
           event.target instanceof Element && !!event.target.closest('button, audio'),

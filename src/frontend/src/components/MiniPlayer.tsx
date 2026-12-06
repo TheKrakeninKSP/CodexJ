@@ -149,48 +149,68 @@ export default function MiniPlayer() {
     return () => media.removeEventListener('loadedmetadata', start)
   }, [track])
 
-  // Hand the track back once the page shows an element playing the same source
+  // Hand the track back once the page shows an element playing the same source.
+  // Pages can swap that element out while it loads (ProseMirror rebuilds a node view when
+  // its attributes change), and a detached media element still plays - silently out of
+  // reach. So the pick is re-checked right before playing, and replaced if it's gone.
   useEffect(() => {
     if (!track) return
     let frame = 0
     let done = false
+    let candidate: HTMLMediaElement | null = null
 
-    const handBack = (target: HTMLMediaElement) => {
+    const drop = () => {
+      candidate?.removeEventListener('loadedmetadata', go)
+      candidate = null
+    }
+
+    function go() {
+      const target = candidate
+      if (done || !target) return
+      if (!target.isConnected) { drop(); schedule(); return }
       done = true
+      drop()
       observer.disconnect()
-      markHandedBack(track.src)
-      const go = () => {
-        const mini = mediaRef.current
-        const wasPlaying = !!mini && !mini.paused
-        const t = mini ? mini.currentTime : track.time
-        if (!target.duration || t < target.duration) target.currentTime = t
-        if (!wasPlaying) { setTrack(null); return }
-        // Its play event closes the card; if the page can't play it, the card keeps going
-        target.play().catch(() => {})
-      }
-      if (target.readyState >= HTMLMediaElement.HAVE_METADATA) go()
-      else target.addEventListener('loadedmetadata', go, { once: true })
+      markHandedBack(track!.src)
+      const mini = mediaRef.current
+      const wasPlaying = !!mini && !mini.paused
+      const t = mini ? mini.currentTime : track!.time
+      if (!target.duration || t < target.duration) target.currentTime = t
+      if (!wasPlaying) { setTrack(null); return }
+      // Its play event closes the card; if the page can't play it, the card keeps going
+      target.play()
+        .then(() => { if (!target.isConnected) target.pause() })
+        .catch(() => {})
     }
 
     const scan = () => {
       frame = 0
       if (done) return
+      if (candidate && !candidate.isConnected) drop()
+      if (candidate) return
       const main = document.querySelector('main')
       if (!main) return
       const matches = Array.from(main.querySelectorAll<HTMLMediaElement>('audio, video'))
         .filter((el) => el.src && normalizeMediaSrc(el.src) === track.src)
       const target = matches.find((el) => !el.hidden) ?? matches[0]
-      if (target) handBack(target)
+      if (!target) return
+      candidate = target
+      if (target.readyState >= HTMLMediaElement.HAVE_METADATA) go()
+      else target.addEventListener('loadedmetadata', go)
     }
 
-    const observer = new MutationObserver(() => {
+    function schedule() {
       if (!frame) frame = requestAnimationFrame(scan)
-    })
+    }
+
+    const observer = new MutationObserver(schedule)
     observer.observe(document.body, {
       childList: true, subtree: true, attributes: true, attributeFilter: ['src'],
     })
     scan()
     return () => {
+      done = true
+      drop()
       observer.disconnect()
       if (frame) cancelAnimationFrame(frame)
     }
