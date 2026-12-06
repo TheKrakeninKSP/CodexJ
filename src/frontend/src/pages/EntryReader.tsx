@@ -424,10 +424,11 @@ export default function EntryReader() {
 
   const bgColor = entry.theme?.bg_color || undefined
   const bgAudioSrc = bgAudioMedia?.resource_path
-  const bgCoverArt = bgAudioMedia
+  const bgMusicInfo = bgAudioMedia
     ? ((bgAudioMedia.custom_metadata as Record<string, unknown> | null)
-      ?.music_info as MusicInfo | null)?.cover_art_base64
-    : undefined
+      ?.music_info as MusicInfo | null)
+    : null
+  const bgCoverArt = bgMusicInfo?.cover_art_base64
   const hasGlassEffect = !!bgCoverArt
   const articleStyle = entryThemeStyle(entry.theme) ?? {}
 
@@ -551,6 +552,9 @@ export default function EntryReader() {
                           </div>
                         </div>
                         {renderDownloadStatus(source.src) ?? <audio controls preload="metadata" src={playerSrc} className={styles.audioPlayer}
+                          data-media-title={musicInfo.artist ? `${musicInfo.title} · ${musicInfo.artist}` : musicInfo.title}
+                          data-media-cover={musicInfo.cover_art_base64
+                            ? `data:image/jpeg;base64,${musicInfo.cover_art_base64}` : undefined}
                           onLoadedMetadata={(e) => {
                             const d = e.currentTarget.duration
                             if (d && !Number.isNaN(d) && Number.isFinite(d))
@@ -569,6 +573,7 @@ export default function EntryReader() {
                       </div>
                       <p className={styles.audioName}>{getDisplayName(source)}</p>
                       {renderDownloadStatus(source.src) ?? <audio controls preload="metadata" src={playerSrc} className={styles.audioPlayer}
+                        data-media-title={getDisplayName(source)}
                         onLoadedMetadata={(e) => {
                           const d = e.currentTarget.duration
                           if (d && !Number.isNaN(d) && Number.isFinite(d))
@@ -721,7 +726,11 @@ export default function EntryReader() {
 
         {bgAudioSrc && (
           // The preset start only applies to the first play; loops restart from 0:00
-          <audio ref={bgAudioRef} src={bgAudioSrc} loop hidden />
+          <audio ref={bgAudioRef} src={bgAudioSrc} loop hidden
+            data-media-title={bgMusicInfo?.title
+              ? (bgMusicInfo.artist ? `${bgMusicInfo.title} · ${bgMusicInfo.artist}` : bgMusicInfo.title)
+              : bgAudioMedia?.original_filename || undefined}
+            data-media-cover={bgCoverArt ? `data:image/jpeg;base64,${bgCoverArt}` : undefined} />
         )}
 
         <div className={styles.actions}>
