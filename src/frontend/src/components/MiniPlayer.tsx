@@ -1,21 +1,29 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import MediaCard from './MediaCard'
+import { markHandedBack, normalizeMediaSrc, setMiniPlayerSrc } from '../utils/mediaHandoff'
 import styles from './MiniPlayer.module.css'
 
 /**
- * Keeps an entry's media playing after you navigate away from it.
+ * Keeps an entry's media playing after you navigate away from it, and hands it back
+ * when you return.
  *
  * Every <audio>/<video> in the page is watched (play events, captured at the document).
  * The element that is playing gets a pause listener of its own: a media element removed
  * from the document pauses itself, and if that happens while the route has changed, the
- * page tore it down mid-playback - so its source and position are handed to a card in the
+ * page tore it down mid-playback - so its source and position go to a card in the
  * bottom-right corner that resumes from the same spot. Same-route re-renders that replace
  * the element are not handed off.
+ *
+ * While the card holds a track, the page is watched for an element with the same source
+ * (you went back to the entry, or opened it in the editor): that element is cued to the
+ * card's position and takes over playback, and the card closes.
  *
  * Optional hints on the in-page element: data-media-title, data-media-cover (image URL).
  */
 
 interface Track {
+  /** Normalized (absolute, no fragment) */
   src: string
   kind: 'audio' | 'video'
   time: number
@@ -24,6 +32,8 @@ interface Track {
   entryTitle: string
   returnPath: string
   cover: string | null
+  /** Distinguishes two hand-offs of the same source, so the card remounts */
+  seq: number
 }
 
 interface Watched {
@@ -34,14 +44,9 @@ interface Watched {
   onPause: () => void
 }
 
-function stripFragment(src: string): string {
-  const i = src.indexOf('#')
-  return i === -1 ? src : src.slice(0, i)
-}
-
 function titleFromSrc(src: string): string | null {
   try {
-    const name = decodeURIComponent(new URL(src, window.location.href).pathname.split('/').pop() ?? '')
+    const name = decodeURIComponent(new URL(src).pathname.split('/').pop() ?? '')
     // Uploaded media is stored as <uuid>.<ext>: not worth showing
     if (!name || /^[0-9a-f-]{32,36}\.\w+$/i.test(name)) return null
     return name
@@ -57,23 +62,16 @@ function currentEntryTitle(): string {
   return nameInput?.value.trim() || ''
 }
 
-function fmtTime(s: number): string {
-  if (!Number.isFinite(s) || s < 0) return '0:00'
-  const total = Math.floor(s)
-  const h = Math.floor(total / 3600)
-  const m = Math.floor((total % 3600) / 60)
-  const sec = String(total % 60).padStart(2, '0')
-  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`
-}
+let seqCounter = 0
 
 export default function MiniPlayer() {
   const [track, setTrack] = useState<Track | null>(null)
-  const [playing, setPlaying] = useState(false)
-  const [time, setTime] = useState(0)
-  const [duration, setDuration] = useState(0)
   const mediaRef = useRef<HTMLMediaElement | null>(null)
   const watchedRef = useRef<Watched | null>(null)
 
+  useEffect(() => { setMiniPlayerSrc(track?.src ?? null) }, [track])
+
+  // Watch in-page media; take over whatever the page tears down while it plays
   useEffect(() => {
     const unwatch = () => {
       const w = watchedRef.current
@@ -97,10 +95,9 @@ export default function MiniPlayer() {
         onPause: () => {
           const tornDown = !el.isConnected && !el.ended && window.location.pathname !== w.path
           unwatch()
-          const src = stripFragment(el.currentSrc || el.src)
-          if (!tornDown || !src) return
-          setTime(el.currentTime)
-          setDuration(0)
+          const raw = el.currentSrc || el.src
+          if (!tornDown || !raw) return
+          const src = normalizeMediaSrc(raw)
           setTrack({
             src,
             kind: el instanceof HTMLVideoElement ? 'video' : 'audio',
@@ -113,6 +110,7 @@ export default function MiniPlayer() {
             entryTitle: w.entryTitle,
             returnPath: w.returnPath,
             cover: el.dataset.mediaCover || null,
+            seq: ++seqCounter,
           })
         },
       }
@@ -139,118 +137,88 @@ export default function MiniPlayer() {
     if (!track || !media) return
     const start = () => {
       if (!media.duration || track.time < media.duration) media.currentTime = track.time
-      media.play().catch(() => setPlaying(false))
+      media.play().catch(() => {})
     }
     if (media.readyState >= HTMLMediaElement.HAVE_METADATA) start()
     else media.addEventListener('loadedmetadata', start, { once: true })
     return () => media.removeEventListener('loadedmetadata', start)
   }, [track])
 
+  // Hand the track back once the page shows an element playing the same source
+  useEffect(() => {
+    if (!track) return
+    let frame = 0
+    let done = false
+
+    const handBack = (target: HTMLMediaElement) => {
+      done = true
+      observer.disconnect()
+      markHandedBack(track.src)
+      const go = () => {
+        const mini = mediaRef.current
+        const wasPlaying = !!mini && !mini.paused
+        const t = mini ? mini.currentTime : track.time
+        if (!target.duration || t < target.duration) target.currentTime = t
+        if (!wasPlaying) { setTrack(null); return }
+        // Its play event closes the card; if the page can't play it, the card keeps going
+        target.play().catch(() => {})
+      }
+      if (target.readyState >= HTMLMediaElement.HAVE_METADATA) go()
+      else target.addEventListener('loadedmetadata', go, { once: true })
+    }
+
+    const scan = () => {
+      frame = 0
+      if (done) return
+      const main = document.querySelector('main')
+      if (!main) return
+      const matches = Array.from(main.querySelectorAll<HTMLMediaElement>('audio, video'))
+        .filter((el) => el.src && normalizeMediaSrc(el.src) === track.src)
+      const target = matches.find((el) => !el.hidden) ?? matches[0]
+      if (target) handBack(target)
+    }
+
+    const observer = new MutationObserver(() => {
+      if (!frame) frame = requestAnimationFrame(scan)
+    })
+    observer.observe(document.body, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ['src'],
+    })
+    scan()
+    return () => {
+      observer.disconnect()
+      if (frame) cancelAnimationFrame(frame)
+    }
+  }, [track])
+
   if (!track) return null
 
-  const close = () => {
-    mediaRef.current?.pause()
-    setTrack(null)
-  }
-  const toggle = () => {
-    const media = mediaRef.current
-    if (!media) return
-    if (media.paused) media.play().catch(() => {})
-    else media.pause()
-  }
-
-  const mediaProps = {
-    src: track.src,
-    loop: track.loop,
-    preload: 'auto',
-    onPlay: () => {
-      setPlaying(true)
-      // Don't play over something already playing in the page
-      const inPage = watchedRef.current?.el
-      if (inPage && !inPage.paused) inPage.pause()
-    },
-    onPause: () => setPlaying(false),
-    onEnded: () => setPlaying(false),
-    onTimeUpdate: (e: React.SyntheticEvent<HTMLMediaElement>) => setTime(e.currentTarget.currentTime),
-    onDurationChange: (e: React.SyntheticEvent<HTMLMediaElement>) => {
-      const d = e.currentTarget.duration
-      setDuration(Number.isFinite(d) ? d : 0)
-    },
-  }
-
   return (
-    <aside className={styles.card} data-mini-player aria-label="Now playing">
-      {track.kind === 'video' ? (
-        <video
-          ref={(el) => { mediaRef.current = el }}
-          className={styles.video}
-          playsInline
-          onClick={toggle}
-          {...mediaProps}
-        />
-      ) : (
-        <audio ref={(el) => { mediaRef.current = el }} {...mediaProps} />
-      )}
-
-      <div className={styles.row}>
-        {track.kind === 'audio' && (
-          track.cover
-            ? <img className={styles.cover} src={track.cover} alt="" />
-            : <span className={styles.coverFallback} aria-hidden="true">♫</span>
-        )}
-        <div className={styles.info}>
-          <p className={styles.title} title={track.title}>{track.title}</p>
+    <aside className={styles.floating} data-mini-player aria-label="Now playing">
+      <MediaCard
+        key={track.seq}
+        src={track.src}
+        kind={track.kind}
+        title={track.title}
+        cover={track.cover}
+        loop={track.loop}
+        preload="auto"
+        mediaRef={(el) => { mediaRef.current = el }}
+        onMediaPlay={() => {
+          // Don't play over something already playing in the page
+          const inPage = watchedRef.current?.el
+          if (inPage && !inPage.paused) inPage.pause()
+        }}
+        onClose={() => {
+          mediaRef.current?.pause()
+          setTrack(null)
+        }}
+        subtitle={
           <Link className={styles.source} to={track.returnPath} title="Back to the entry">
             {track.entryTitle || 'Back to entry'}
           </Link>
-        </div>
-        <button
-          type="button"
-          className={styles.iconBtn}
-          onClick={toggle}
-          aria-label={playing ? 'Pause' : 'Play'}
-          title={playing ? 'Pause' : 'Play'}
-        >
-          {playing ? (
-            <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
-              <rect x="3.5" y="2.5" width="3" height="11" rx="1" />
-              <rect x="9.5" y="2.5" width="3" height="11" rx="1" />
-            </svg>
-          ) : (
-            <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
-              <path d="M4.5 2.8v10.4a.8.8 0 0 0 1.2.7l8.3-5.2a.8.8 0 0 0 0-1.4L5.7 2.1a.8.8 0 0 0-1.2.7z" />
-            </svg>
-          )}
-        </button>
-        <button type="button" className={styles.iconBtn} onClick={close}
-          aria-label="Close player" title="Stop and close">
-          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"
-            strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-            <line x1="4" y1="4" x2="12" y2="12" />
-            <line x1="12" y1="4" x2="4" y2="12" />
-          </svg>
-        </button>
-      </div>
-
-      <div className={styles.progressRow}>
-        <span className={styles.time}>{fmtTime(time)}</span>
-        <input
-          type="range"
-          className={styles.progress}
-          min={0}
-          max={duration || 0}
-          step="any"
-          value={Math.min(time, duration || 0)}
-          disabled={!duration}
-          aria-label="Seek"
-          onChange={(e) => {
-            const t = Number(e.target.value)
-            if (mediaRef.current) mediaRef.current.currentTime = t
-            setTime(t)
-          }}
-        />
-        <span className={styles.time}>{fmtTime(duration)}</span>
-      </div>
+        }
+      />
     </aside>
   )
 }

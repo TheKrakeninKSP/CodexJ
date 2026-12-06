@@ -195,6 +195,8 @@ React Router v7 SPA. Route layout:
   - `/bin`, `/help`
   - `/admin` → `AdminDashboard` (redirects home unless `isAdmin`)
 
+**Mini player.** `components/MiniPlayer.tsx` (in `AppLayout`) watches every `<audio>`/`<video>`: one torn down mid-play by a route change resumes in a floating `MediaCard`; once the page shows an element with the same src it hands playback back (`utils/mediaHandoff.ts` lets the reader's background autoplay stand aside). The reader shows a hidden-from-body background track as a `MediaCard` in the title header.
+
 State is managed with Zustand stores (`authStore`, `themeStore`, `workspaceStore`, `editorPrefsStore`). `authStore` persists token/username to `localStorage` (key `codexj-auth`) but excludes `isPrivilegedMode`. All API calls go through the single Axios instance in `services/api.ts`, which attaches the Bearer token and auto-logs out on 401.
 
 **Brand styles live in `brand-common/`, not here.** Design tokens for all themes (`styles/tokens.css`), the base stylesheet with `.btn`/`.input`/`.label`/`.paper`/`.card-btn` (`styles/base.css`), the theme catalog + `applyTheme()` (`ts/theme.ts`), `readableTextColor()` (`ts/contrast.ts`), and the suite style guide (`STYLE_GUIDE.md`) are shared with the other apps in the suite. `src/frontend/src/styles/global.css` only `@import`s them (CodexJ-only global rules go below the imports), and `src/theme.ts` re-exports `ts/theme.ts`. To change a token or shared class, edit it in the submodule (`git switch main` there first), push brand-common, then commit the submodule bump here. `vite.config.ts` `server.fs.allow` lets the dev server read the submodule. The backend's `settings.ColorTheme` still duplicates the theme names.

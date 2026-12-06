@@ -30,6 +30,8 @@ import { formatTimestamp } from '../utils/format'
 import { AudioNode } from '../extensions/AudioNode'
 import { PdfNode } from '../extensions/PdfNode'
 import { VideoNode } from '../extensions/VideoNode'
+import MediaCard from '../components/MediaCard'
+import { isHandoffTarget } from '../utils/mediaHandoff'
 import { WebpageNode } from '../extensions/WebpageNode'
 import { getApiErrorMessage } from '../utils/errors'
 import { fmtDate } from '../utils/datetime'
@@ -196,7 +198,9 @@ export default function EntryReader() {
   const [displayHtml, setDisplayHtml] = useState<string>('')
 
   const bgAudioRef = useRef<HTMLAudioElement | null>(null)
-  const [bgAudioMedia, setBgAudioMedia] = useState<MediaRecord | null>(null)
+  const [loadedBgAudio, setBgAudioMedia] = useState<MediaRecord | null>(null)
+  // The reader stays mounted from entry to entry: only use the loaded track if it's this entry's
+  const bgAudioMedia = loadedBgAudio && loadedBgAudio.id === entry?.theme?.audio ? loadedBgAudio : null
 
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState('')
@@ -355,11 +359,21 @@ export default function EntryReader() {
   // Fetch bg audio media
   useEffect(() => {
     if (!entry?.theme?.audio) return
+    const mediaId = entry.theme.audio
     let cancelled = false
-    mediaApi.getStatus(entry.theme.audio)
-      .then((r) => { if (!cancelled) setBgAudioMedia(r.data) })
-      .catch(() => { })
-    return () => { cancelled = true }
+    let timer = 0
+    // A song tagged from the editor may still be downloading: check back until it's done
+    const load = () => {
+      mediaApi.getStatus(mediaId)
+        .then((r) => {
+          if (cancelled) return
+          if (r.data.status === 'pending') timer = window.setTimeout(load, 3000)
+          else setBgAudioMedia(r.data)
+        })
+        .catch(() => { })
+    }
+    load()
+    return () => { cancelled = true; window.clearTimeout(timer) }
   }, [entry?.theme?.audio])
 
   // Autoplay bg audio (only when hide-bg-audio is set)
@@ -368,6 +382,8 @@ export default function EntryReader() {
     if (!metaFlag(entry.custom_metadata, HIDE_BG_AUDIO_KEY)) return
     const audio = bgAudioRef.current
     if (!audio) return
+    // Coming back while the mini player has this track: it hands playback back itself
+    if (isHandoffTarget(audio.src)) return
     const start = entry.theme?.audio_start ?? 0
     if (start > 0) {
       // Seeking needs metadata; a start past the end of the track is ignored.
@@ -488,6 +504,20 @@ export default function EntryReader() {
           style={Object.keys(articleStyle).length ? articleStyle : undefined}>
           <div className={styles.titleRow}>
             <h1 className={styles.entryTitle}>{entryTitle}</h1>
+            {hideBgAudio && bgAudioSrc && bgAudioMedia?.status === 'completed' && (
+              // The background track, hidden from the body, plays from here.
+              // Its preset start only applies to the first play; loops restart from 0:00
+              <MediaCard
+                className={styles.headerPlayer}
+                src={bgAudioSrc}
+                kind="audio"
+                loop
+                title={bgMusicInfo?.title || bgAudioMedia.original_filename || 'Background track'}
+                subtitle={bgMusicInfo?.artist || 'Background track'}
+                cover={bgCoverArt ? `data:image/jpeg;base64,${bgCoverArt}` : null}
+                mediaRef={(el) => { bgAudioRef.current = el as HTMLAudioElement | null }}
+              />
+            )}
             {trackVersions && (
               <button
                 className={`${styles.vcBtn}${showVersionSidebar ? ` ${styles.vcBtnActive}` : ''}`}
@@ -722,15 +752,6 @@ export default function EntryReader() {
               </div>
             )}
           </aside>
-        )}
-
-        {bgAudioSrc && (
-          // The preset start only applies to the first play; loops restart from 0:00
-          <audio ref={bgAudioRef} src={bgAudioSrc} loop hidden
-            data-media-title={bgMusicInfo?.title
-              ? (bgMusicInfo.artist ? `${bgMusicInfo.title} · ${bgMusicInfo.artist}` : bgMusicInfo.title)
-              : bgAudioMedia?.original_filename || undefined}
-            data-media-cover={bgCoverArt ? `data:image/jpeg;base64,${bgCoverArt}` : undefined} />
         )}
 
         <div className={styles.actions}>
