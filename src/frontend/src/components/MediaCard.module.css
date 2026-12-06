@@ -118,3 +118,46 @@
 .progress:disabled {
   cursor: default;
 }
+
+/* ── Compact: a single short row ────────────────────────────────────────── */
+.compact {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.6rem 0.3rem 0.3rem;
+  border-radius: 10px;
+}
+
+.compact .iconBtn {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+.compactTitle {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compactSubtitle {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.compactTime {
+  flex-shrink: 0;
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.progressSlim {
+  display: block;
+  width: 100%;
+  height: 0.6rem;
+  margin: 0.1rem 0 0;
+}

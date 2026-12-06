@@ -23,6 +23,11 @@ interface Props {
   mediaRef?: (el: HTMLMediaElement | null) => void
   onMediaPlay?: () => void
   className?: string
+  /**
+   * One short row (play, title over a slim seek bar, time) with no cover - for headers.
+   * The cover is still set on the media element for the mini player to pick up.
+   */
+  compact?: boolean
 }
 
 function fmtTime(s: number): string {
@@ -36,7 +41,7 @@ function fmtTime(s: number): string {
 
 export default function MediaCard({
   src, kind, title, cover, subtitle, loop, preload = 'metadata', onClose, mediaRef,
-  onMediaPlay, className,
+  onMediaPlay, className, compact = false,
 }: Props) {
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState(0)
@@ -71,13 +76,71 @@ export default function MediaCard({
     },
   }
 
+  const media = kind === 'video' ? (
+    <video ref={setRef} className={styles.video} playsInline onClick={toggle} {...mediaProps} />
+  ) : (
+    <audio ref={setRef} {...mediaProps} />
+  )
+
+  const playButton = (
+    <button
+      type="button"
+      className={styles.iconBtn}
+      onClick={toggle}
+      aria-label={playing ? 'Pause' : 'Play'}
+      title={playing ? 'Pause' : 'Play'}
+    >
+      {playing ? (
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+          <rect x="3.5" y="2.5" width="3" height="11" rx="1" />
+          <rect x="9.5" y="2.5" width="3" height="11" rx="1" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+          <path d="M4.5 2.8v10.4a.8.8 0 0 0 1.2.7l8.3-5.2a.8.8 0 0 0 0-1.4L5.7 2.1a.8.8 0 0 0-1.2.7z" />
+        </svg>
+      )}
+    </button>
+  )
+
+  const seekBar = (
+    <input
+      type="range"
+      className={compact ? `${styles.progress} ${styles.progressSlim}` : styles.progress}
+      min={0}
+      max={duration || 0}
+      step="any"
+      value={Math.min(time, duration || 0)}
+      disabled={!duration}
+      aria-label="Seek"
+      onChange={(e) => {
+        const t = Number(e.target.value)
+        if (elRef.current) elRef.current.currentTime = t
+        setTime(t)
+      }}
+    />
+  )
+
+  if (compact) {
+    return (
+      <div className={`${styles.card} ${styles.compact}${className ? ` ${className}` : ''}`}>
+        {media}
+        {playButton}
+        <div className={styles.info}>
+          <p className={styles.compactTitle} title={title}>
+            {title}
+            {subtitle && <span className={styles.compactSubtitle}> · {subtitle}</span>}
+          </p>
+          {seekBar}
+        </div>
+        <span className={styles.compactTime}>{fmtTime(time)} / {fmtTime(duration)}</span>
+      </div>
+    )
+  }
+
   return (
     <div className={`${styles.card}${className ? ` ${className}` : ''}`}>
-      {kind === 'video' ? (
-        <video ref={setRef} className={styles.video} playsInline onClick={toggle} {...mediaProps} />
-      ) : (
-        <audio ref={setRef} {...mediaProps} />
-      )}
+      {media}
 
       <div className={styles.row}>
         {kind === 'audio' && (
@@ -89,24 +152,7 @@ export default function MediaCard({
           <p className={styles.title} title={title}>{title}</p>
           {subtitle && <div className={styles.subtitle}>{subtitle}</div>}
         </div>
-        <button
-          type="button"
-          className={styles.iconBtn}
-          onClick={toggle}
-          aria-label={playing ? 'Pause' : 'Play'}
-          title={playing ? 'Pause' : 'Play'}
-        >
-          {playing ? (
-            <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
-              <rect x="3.5" y="2.5" width="3" height="11" rx="1" />
-              <rect x="9.5" y="2.5" width="3" height="11" rx="1" />
-            </svg>
-          ) : (
-            <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
-              <path d="M4.5 2.8v10.4a.8.8 0 0 0 1.2.7l8.3-5.2a.8.8 0 0 0 0-1.4L5.7 2.1a.8.8 0 0 0-1.2.7z" />
-            </svg>
-          )}
-        </button>
+        {playButton}
         {onClose && (
           <button type="button" className={styles.iconBtn} onClick={onClose}
             aria-label="Close player" title="Stop and close">
@@ -121,21 +167,7 @@ export default function MediaCard({
 
       <div className={styles.progressRow}>
         <span className={styles.time}>{fmtTime(time)}</span>
-        <input
-          type="range"
-          className={styles.progress}
-          min={0}
-          max={duration || 0}
-          step="any"
-          value={Math.min(time, duration || 0)}
-          disabled={!duration}
-          aria-label="Seek"
-          onChange={(e) => {
-            const t = Number(e.target.value)
-            if (elRef.current) elRef.current.currentTime = t
-            setTime(t)
-          }}
-        />
+        {seekBar}
         <span className={styles.time}>{fmtTime(duration)}</span>
       </div>
     </div>

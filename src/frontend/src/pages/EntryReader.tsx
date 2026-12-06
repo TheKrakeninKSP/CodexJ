@@ -535,12 +535,13 @@ export default function EntryReader() {
               // The background track, hidden from the body, plays from here.
               // Its preset start only applies to the first play; loops restart from 0:00
               <MediaCard
+                compact
                 className={styles.headerPlayer}
                 src={bgAudioSrc}
                 kind="audio"
                 loop
                 title={bgMusicInfo?.title || bgAudioMedia.original_filename || 'Background track'}
-                subtitle={bgMusicInfo?.artist || 'Background track'}
+                subtitle={bgMusicInfo?.artist || undefined}
                 cover={bgCoverArt ? `data:image/jpeg;base64,${bgCoverArt}` : null}
                 mediaRef={(el) => { bgAudioRef.current = el as HTMLAudioElement | null }}
               />
