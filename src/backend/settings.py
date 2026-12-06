@@ -7,3 +7,4 @@ class ColorTheme(str, Enum):
     light = "light"
     midnight = "midnight"
     solarized_dark = "solarized-dark"
+    terminal = "terminal"

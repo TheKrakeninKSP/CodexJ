@@ -362,7 +362,8 @@ async def test_get_preferences_defaults_to_light_for_legacy_user(
 
 
 @pytest.mark.asyncio
-async def test_update_preferences_persists_theme(client, clean_up_users):
+@pytest.mark.parametrize("theme", ["solarized-dark", "terminal"])
+async def test_update_preferences_persists_theme(client, clean_up_users, theme):
     _delete_user_if_exists("test-user")
     create_user(
         UserModel(
@@ -377,15 +378,16 @@ async def test_update_preferences_persists_theme(client, clean_up_users):
 
     response = await client.patch(
         "/auth/preferences",
-        json={"theme": "solarized-dark"},
+        json={"theme": theme},
     )
 
     assert response.status_code == 200
-    assert response.json() == {"theme": "solarized-dark"}
+    assert response.json() == {"theme": theme}
 
     user = get_user_by_username("test-user")
     assert user is not None
-    assert user.theme == "solarized-dark"
+    assert user.theme == theme
+    assert ColorTheme(user.theme).value == theme
 
 
 @pytest.mark.asyncio
