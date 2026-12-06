@@ -502,8 +502,35 @@ export default function EntryReader() {
         )}
         <div className={`paper ${styles.article}${(hasGlassEffect && !bgColor) ? ` ${styles.articleGlassMode}` : ''}`}
           style={Object.keys(articleStyle).length ? articleStyle : undefined}>
-          <div className={styles.titleRow}>
-            <h1 className={styles.entryTitle}>{entryTitle}</h1>
+          <div className={styles.header}>
+            <div className={styles.titleRow}>
+              <h1 className={styles.entryTitle}>{entryTitle}</h1>
+              {trackVersions && (
+                <button
+                  className={`${styles.vcBtn}${showVersionSidebar ? ` ${styles.vcBtnActive}` : ''}`}
+                  title="Version History"
+                  onClick={() => setShowVersionSidebar((v) => !v)}
+                >
+                  <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    {/* Clockwise arc ~330°, gap at top between 12 and 1 o'clock */}
+                    <path d="M10.75 3.24A5.5 5.5 0 1 1 8 2.5" />
+                    {/* Arrowhead at 12 o'clock pointing right (clockwise direction) */}
+                    <polyline points="6.5 1.5 8 2.5 6.5 3.5" />
+                    {/* Clock hands: up toward 12, down-left toward ~8 */}
+                    <line x1="8" y1="8" x2="8" y2="5.5" />
+                    <line x1="8" y1="8" x2="6" y2="10.5" />
+                  </svg>
+                </button>
+              )}
+            </div>
+            <div className={styles.meta}>
+              <span className={styles.date}>{fmtDate(entry.date_created, entry.timezone)}</span>
+              <span className={styles.tagsRow}>
+                {entry.tags.map((tag) => (
+                  <span key={tag} className={styles.tag}>{tag}</span>
+                ))}
+              </span>
+            </div>
             {hideBgAudio && bgAudioSrc && bgAudioMedia?.status === 'completed' && (
               // The background track, hidden from the body, plays from here.
               // Its preset start only applies to the first play; loops restart from 0:00
@@ -518,31 +545,6 @@ export default function EntryReader() {
                 mediaRef={(el) => { bgAudioRef.current = el as HTMLAudioElement | null }}
               />
             )}
-            {trackVersions && (
-              <button
-                className={`${styles.vcBtn}${showVersionSidebar ? ` ${styles.vcBtnActive}` : ''}`}
-                title="Version History"
-                onClick={() => setShowVersionSidebar((v) => !v)}
-              >
-                <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  {/* Clockwise arc ~330°, gap at top between 12 and 1 o'clock */}
-                  <path d="M10.75 3.24A5.5 5.5 0 1 1 8 2.5" />
-                  {/* Arrowhead at 12 o'clock pointing right (clockwise direction) */}
-                  <polyline points="6.5 1.5 8 2.5 6.5 3.5" />
-                  {/* Clock hands: up toward 12, down-left toward ~8 */}
-                  <line x1="8" y1="8" x2="8" y2="5.5" />
-                  <line x1="8" y1="8" x2="6" y2="10.5" />
-                </svg>
-              </button>
-            )}
-          </div>
-          <div className={styles.meta}>
-            <span className={styles.date}>{fmtDate(entry.date_created, entry.timezone)}</span>
-            <span className={styles.tagsRow}>
-              {entry.tags.map((tag) => (
-                <span key={tag} className={styles.tag}>{tag}</span>
-              ))}
-            </span>
           </div>
 
           <div
