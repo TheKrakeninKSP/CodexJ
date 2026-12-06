@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import MediaCard from './MediaCard'
 import { useEditorPrefsStore } from '../stores/editorPrefsStore'
 import { markHandedBack, normalizeMediaSrc, setMiniPlayerSrc } from '../utils/mediaHandoff'
@@ -19,6 +19,9 @@ import styles from './MiniPlayer.module.css'
  * While the card holds a track, the page is watched for an element with the same source
  * (you went back to the entry, or opened it in the editor): that element is cued to the
  * card's position and takes over playback, and the card closes.
+ *
+ * Opening an entry's editor stops all of it: nothing is handed off on the way in, and an
+ * open card closes.
  *
  * Off when the user turns off "Keep playing after leaving an entry" in Settings.
  *
@@ -67,12 +70,23 @@ function currentEntryTitle(): string {
 
 let seqCounter = 0
 
+const isEditorPath = (path: string) => /^\/entries\/[^/]+\/edit\/?$/.test(path)
+
 export default function MiniPlayer() {
   const [track, setTrack] = useState<Track | null>(null)
   const mediaRef = useRef<HTMLMediaElement | null>(null)
   const watchedRef = useRef<Watched | null>(null)
 
   useEffect(() => { setMiniPlayerSrc(track?.src ?? null) }, [track])
+
+  // Editing stops playback: close the card on the way into the editor
+  const { pathname } = useLocation()
+  const inEditor = isEditorPath(pathname)
+  useEffect(() => {
+    if (!inEditor) return
+    mediaRef.current?.pause()
+    setTrack(null)
+  }, [inEditor])
 
   // Watch in-page media; take over whatever the page tears down while it plays
   useEffect(() => {
@@ -102,6 +116,8 @@ export default function MiniPlayer() {
           if (!tornDown || !raw) return
           // Settings → "Keep playing after leaving an entry"
           if (!useEditorPrefsStore.getState().continuePlayback) return
+          // Editing stops playback
+          if (isEditorPath(window.location.pathname)) return
           const src = normalizeMediaSrc(raw)
           setTrack({
             src,
