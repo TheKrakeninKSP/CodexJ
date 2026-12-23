@@ -64,7 +64,7 @@ At runtime the app keeps its data next to the project root: `codexj.db` (SQLite 
 
 ### Backend
 
-The backend reads its settings from a `.env` file. Copy `src/backend/.env.example` to `src/backend/.env` and fill in the JWT values.
+The backend reads its settings from a `.env` file. Copy `src/backend/.env.example` to `src/backend/.env` and fill in the JWT values; the optional settings below are in it, commented out.
 
 | Variable | Default | Notes |
 |---|---|---|
@@ -85,7 +85,7 @@ JWT_ALGORITHM=HS256
 JWT_EXPIRE_DAYS=7
 ```
 
-`DB_NAME` / `TEST_DB_NAME` in `.env.example` are leftovers from the old MongoDB backend and are not used. The database is always SQLite at `codexj.db` in the project root, and Alembic migrations are applied automatically at startup.
+There is no database setting: the database is always SQLite at `codexj.db` in the project root, and Alembic migrations are applied automatically at startup.
 
 The desktop build does not need a `.env`: `build.py` embeds a freshly generated JWT secret into the bundle.
 

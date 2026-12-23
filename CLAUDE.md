@@ -232,4 +232,4 @@ Key fixtures in `tests/conftest.py`:
 | `CODEXJ_BROWSER_PATH` | — | Path to Chrome/Edge for webpage archiving |
 | `CODEXJ_YTDLP_PROXY` | — | Proxy for yt-dlp only (e.g. `socks5://127.0.0.1:40000`, Cloudflare WARP in proxy mode) when YouTube has flagged the server's IP ("confirm you're not a bot") |
 
-The `DB_NAME` and `MONGODB_URI` variables in `.env.example` are leftover from the old MongoDB era and are not used — the database is now SQLite, configured entirely by `constants.SQLITE_DB_URL`.
+`src/backend/.env.example` lists all of these (optional ones commented out). The database is SQLite, configured entirely by `constants.SQLITE_DB_URL` - there is no DB env var.
