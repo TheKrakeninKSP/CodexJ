@@ -8,6 +8,10 @@ lets callers know the final file name (and so its URL) before the download finis
 Needs ffmpeg + ffprobe (for -x) and deno (for YouTube's JS challenges). Both are taken
 from the bundled helper binaries (deps/ from source, or inside the desktop build) when
 build.py fetched them, otherwise from PATH.
+
+If YouTube answers "Sign in to confirm you're not a bot", it has flagged this machine's
+IP. Set CODEXJ_YTDLP_PROXY (e.g. socks5://127.0.0.1:40000, Cloudflare WARP in proxy
+mode) to send only yt-dlp's traffic out through a different IP.
 """
 
 import os
@@ -24,6 +28,7 @@ from backend.constants import DENO, FFMPEG
 MAX_DURATION_SECONDS = 20 * 60
 MAX_FILESIZE_BYTES = 100 * 1024 * 1024
 AUDIO_EXT = "opus"
+PROXY_ENV = "CODEXJ_YTDLP_PROXY"
 
 
 class YoutubeAudioError(Exception):
@@ -52,8 +57,13 @@ def find_deno() -> str | None:
     return str(DENO) if os.path.isfile(DENO) else None
 
 
+def proxy_url() -> str | None:
+    """The proxy named by CODEXJ_YTDLP_PROXY, or None (connect directly) when unset."""
+    return os.environ.get(PROXY_ENV, "").strip() or None
+
+
 def _ydl_options(out_dir: str, ffmpeg_dir: str) -> dict:
-    return {
+    opts = {
         "format": "bestaudio[acodec=opus]/bestaudio/best",
         "noplaylist": True,
         "quiet": True,
@@ -68,6 +78,9 @@ def _ydl_options(out_dir: str, ffmpeg_dir: str) -> dict:
         # Point yt-dlp at the bundled deno; {} means "find deno on PATH" (its default).
         "js_runtimes": {"deno": {"path": deno} if (deno := find_deno()) else {}},
     }
+    if proxy := proxy_url():
+        opts["proxy"] = proxy
+    return opts
 
 
 def download_top_audio(query: str) -> YoutubeAudio:
@@ -88,7 +101,7 @@ def download_top_audio(query: str) -> YoutubeAudio:
             info = ydl.extract_info(f"ytsearch1:{query}", download=True)
     except DownloadError as exc:
         shutil.rmtree(out_dir, ignore_errors=True)
-        raise YoutubeAudioError(f"YouTube download failed: {_short_error(exc)}") from exc
+        raise YoutubeAudioError(_download_error_message(exc)) from exc
     except Exception:
         shutil.rmtree(out_dir, ignore_errors=True)
         raise
@@ -117,6 +130,23 @@ def download_top_audio(query: str) -> YoutubeAudio:
         "channel": entry.get("channel") or entry.get("uploader") or "",
         "duration": entry.get("duration"),
     }
+
+
+def _download_error_message(exc: Exception) -> str:
+    raw = str(exc)
+    if "confirm you" in raw and "not a bot" in raw:
+        if proxy_url():
+            return (
+                "YouTube is asking to confirm you're not a bot, even through the proxy in "
+                f"{PROXY_ENV} - its IP is flagged too (reconnecting a WARP proxy "
+                "usually gets a new one)"
+            )
+        return (
+            "YouTube is asking to confirm you're not a bot - it has flagged this "
+            f"server's IP. Set {PROXY_ENV} to route downloads through another IP "
+            "(e.g. Cloudflare WARP in proxy mode)"
+        )
+    return f"YouTube download failed: {_short_error(exc)}"
 
 
 def _short_error(exc: Exception) -> str:

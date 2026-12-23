@@ -72,6 +72,7 @@ The backend reads its settings from a `.env` file. Copy `src/backend/.env.exampl
 | `JWT_ALGORITHM` | `HS256` | |
 | `JWT_EXPIRE_DAYS` | `7` | |
 | `CODEXJ_BROWSER_PATH` | – | Optional path to Chrome/Edge/Chromium for webpage archiving. |
+| `CODEXJ_YTDLP_PROXY` | – | Optional proxy for song downloads only, e.g. `socks5://127.0.0.1:40000` (Cloudflare WARP in proxy mode: `warp-cli mode proxy`). Use it when YouTube answers "Sign in to confirm you're not a bot" because it has flagged the server's IP. |
 | `ACOUSTID_API_KEY` | built-in key | Optional AcoustID API key for music identification. |
 | `CODEXJ_HOST` | `0.0.0.0` | Headless server only (`backend.serve`). |
 | `CODEXJ_PORT` | `8128` | Headless server only (`backend.serve`). |

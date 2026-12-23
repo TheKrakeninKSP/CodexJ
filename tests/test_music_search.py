@@ -239,3 +239,23 @@ async def test_download_unknown_entry(client):
         json={"entry_id": "00000000-0000-0000-0000-000000000000", "title": "x"},
     )
     assert resp.status_code == 404
+
+
+def test_proxy_unset(monkeypatch):
+    monkeypatch.delenv(youtube_audio.PROXY_ENV, raising=False)
+    assert "proxy" not in youtube_audio._ydl_options("/out", "/ffmpeg")
+
+
+def test_proxy_passed_to_ytdlp(monkeypatch):
+    monkeypatch.setenv(youtube_audio.PROXY_ENV, " socks5://127.0.0.1:40000 ")
+    assert youtube_audio._ydl_options("/out", "/ffmpeg")["proxy"] == "socks5://127.0.0.1:40000"
+
+
+def test_bot_check_error_suggests_proxy(monkeypatch):
+    exc = Exception("ERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies")
+    monkeypatch.delenv(youtube_audio.PROXY_ENV, raising=False)
+    assert youtube_audio.PROXY_ENV in youtube_audio._download_error_message(exc)
+    monkeypatch.setenv(youtube_audio.PROXY_ENV, "socks5://127.0.0.1:40000")
+    assert "through the proxy" in youtube_audio._download_error_message(exc)
+    other = youtube_audio._download_error_message(Exception("ERROR: boom"))
+    assert other == "YouTube download failed: boom"
