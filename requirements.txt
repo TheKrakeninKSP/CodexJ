@@ -17,6 +17,7 @@ email-validator==2.3.0
 pydantic==2.13.4
 pyacoustid==1.3.1
 musicbrainzngs==0.7.1
-# [default] pulls in yt-dlp-ejs, needed to solve YouTube's JS challenges (with deno)
-yt-dlp[default]==2026.11.23
+# [default] pulls in yt-dlp-ejs, needed to solve YouTube's JS challenges (with deno).
+# Deliberately unpinned: YouTube breaks old releases often; install_service.sh upgrades it on every deploy.
+yt-dlp[default]
 pillow==12.2.0

@@ -92,6 +92,16 @@ if ! runuser -u "${svc_user}" -- env PATH="${PATH}" HOME="${service_home}" \
   exit 1
 fi
 
+# yt-dlp is unpinned in requirements.txt, and `pip install -r` keeps any installed
+# version that satisfies it - so upgrade it explicitly. YouTube changes break old
+# yt-dlp releases often; fixes ship fast, so every deploy takes the latest.
+echo "Upgrading yt-dlp as ${svc_user}..."
+if ! runuser -u "${svc_user}" -- env PATH="${PATH}" HOME="${service_home}" \
+    bash -c 'cd "$1" && .venv/bin/python -m pip install -U "yt-dlp[default]"' _ "${REPO_ROOT}"; then
+  echo "error: yt-dlp upgrade failed - service not restarted." >&2
+  exit 1
+fi
+
 # Rebuild the frontend. The built bundle (src/frontend/dist -> backend static dir)
 # is gitignored, so after a `git pull` the server keeps serving the old UI until
 # this runs - restarting the service alone does NOT pick up frontend changes.

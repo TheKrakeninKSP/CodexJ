@@ -102,7 +102,8 @@ cd src && python -m backend.serve
 # Or install packaging/codexj.service as a systemd unit for daemonized, auto-restarting operation.
 # This copies the units (codexj.service + codexj-backup.service/.timer) to /etc/systemd/system
 # (if changed), syncs the brand-common submodule (git submodule update --init, as the service
-# user), updates Python deps (.venv pip install -r requirements.txt, as the service
+# user), updates Python deps (.venv pip install -r requirements.txt, then pip install -U
+# "yt-dlp[default]" - yt-dlp is deliberately unpinned so every deploy takes the latest - as the service
 # user), rebuilds the frontend (build.py --server, as the service user - the built
 # bundle is gitignored, so a restart alone serves the stale UI), reloads, enables, and
 # restarts the server and backup timer; re-run after every pull (--no-build skips the rebuild):
