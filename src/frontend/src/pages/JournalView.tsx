@@ -102,7 +102,10 @@ export default function JournalView() {
       } else {
         const r = await entriesApi.list(journalId)
         if (requestId !== loadRequestRef.current) return
-        setEntries(r.data)
+        // Newest first. Search results keep the server's order (title matches first).
+        setEntries([...r.data].sort(
+          (a, b) => new Date(b.date_created).getTime() - new Date(a.date_created).getTime(),
+        ))
         setJournalTags([...new Set(r.data.flatMap((e) => e.tags))].sort((a, b) => a.localeCompare(b)))
       }
     } finally {
@@ -352,8 +355,7 @@ export default function JournalView() {
         </p>
       ) : (
         <div className={styles.list}>
-          {entries.sort((a, b) => new Date(b.date_created).getTime() - new Date(a.date_created).getTime())
-            .map((entry) => (
+          {entries.map((entry) => (
               <button
                 key={entry.id}
                 className={`paper ${styles.entryRow}`}

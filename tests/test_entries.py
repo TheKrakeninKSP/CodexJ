@@ -911,3 +911,34 @@ async def test_search_entries_denies_foreign_workspace(client, make_invalid_id):
         json=EntrySearchRequest(q="anything", workspace_id=make_invalid_id).model_dump(),
     )
     assert res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_search_entries_ranks_title_matches_first(client, make_journal):
+    # Created oldest first: the title match is the oldest, so date order alone
+    # would put it last.
+    specs = [
+        ("title", "Lighthouse notes", "nothing here\n", "2025-01-01T00:00:00Z"),
+        ("body", "Tuesday", "saw the lighthouse again\n", "2025-02-01T00:00:00Z"),
+        ("tag", "Wednesday", "plain\n", "2025-03-01T00:00:00Z"),
+    ]
+    ids = {}
+    for key, name, text, created in specs:
+        res = await client.post(
+            f"/journals/{make_journal}/entries",
+            json={
+                "name": name,
+                "body": {"ops": [{"insert": text}]},
+                "tags": ["lighthouse"] if key == "tag" else [],
+                "date_created": created,
+            },
+        )
+        assert res.status_code == 201
+        ids[key] = res.json()["id"]
+
+    res = await client.post(
+        "/entries/search",
+        json=EntrySearchRequest(q="LIGHTHOUSE", journal_id=make_journal).model_dump(),
+    )
+    assert res.status_code == 200
+    assert [e["id"] for e in res.json()] == [ids["title"], ids["tag"], ids["body"]]

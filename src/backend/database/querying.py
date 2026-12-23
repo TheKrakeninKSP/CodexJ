@@ -8,6 +8,7 @@ from typing import Union
 
 from sqlalchemy import (
     LargeBinary,
+    case,
     cast,
     create_engine,
     delete,
@@ -480,6 +481,7 @@ def search_entries(
             statement = statement.where(
                 EntryModel.date_created <= search_filter.to_date
             )
+        ordering = []
         if search_filter.q:
             pattern = f"%{search_filter.q}%"
             statement = statement.where(
@@ -488,8 +490,11 @@ def search_entries(
                 | EntryModel.custom_metadata.ilike(pattern)
                 | EntryModel.body.ilike(pattern)
             )
+            # Entries whose title contains the query come first.
+            ordering.append(case((EntryModel.name.ilike(pattern), 0), else_=1))
         statement = (
             statement.order_by(
+                *ordering,
                 EntryModel.date_created.desc(),
                 EntryModel.updated_at.desc(),
                 EntryModel.id.desc(),
