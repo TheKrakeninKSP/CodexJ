@@ -10,6 +10,7 @@ import {
   mediaApi,
   appApi,
   authApi,
+  JOURNALS_CHANGED_EVENT,
   type Journal,
   type Workspace,
 } from '../services/api'
@@ -144,6 +145,19 @@ export default function Sidebar({ mobileOpen = false }: SidebarProps) {
     window.addEventListener('codexj-containers-changed', handleContainersChanged)
     return () => window.removeEventListener('codexj-containers-changed', handleContainersChanged)
   }, [setWorkspaces, setJournals])
+
+  // An entry was saved, created, moved, binned or restored: reload the journals
+  // so the most recently modified one moves to the top.
+  useEffect(() => {
+    const handleJournalsChanged = () => {
+      const current = useWorkspaceStore.getState().activeWorkspace
+      if (current) {
+        journalsApi.list(current.id).then((r) => setJournals(r.data)).catch(() => undefined)
+      }
+    }
+    window.addEventListener(JOURNALS_CHANGED_EVENT, handleJournalsChanged)
+    return () => window.removeEventListener(JOURNALS_CHANGED_EVENT, handleJournalsChanged)
+  }, [setJournals])
 
   useEffect(() => {
     if (activeWorkspace) {

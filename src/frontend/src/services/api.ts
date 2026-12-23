@@ -95,11 +95,19 @@ export const journalsApi = {
     api.post<JournalRestoreResponse>(`/workspaces/${workspaceId}/journals/${journalId}/restore`),
 }
 
+/** Tell the sidebar an entry write may have changed which journal was modified
+ *  last (journals are listed most recently modified first). */
+export const JOURNALS_CHANGED_EVENT = 'codexj-journals-changed'
+function notifyJournalsChanged<T>(response: T): T {
+  window.dispatchEvent(new Event(JOURNALS_CHANGED_EVENT))
+  return response
+}
+
 export const entriesApi = {
   list: (journalId: string) =>
     api.get<Entry[]>(`/journals/${journalId}/entries`),
   create: (journalId: string, data: EntryCreate) =>
-    api.post<Entry>(`/journals/${journalId}/entries`, data),
+    api.post<Entry>(`/journals/${journalId}/entries`, data).then(notifyJournalsChanged),
   get: (id: string) => api.get<Entry>(`/entries/${id}`),
   // Editing: check out -> autosave into the draft -> commit (see useEntryAutosave)
   checkout: (id: string, data: EntryCheckoutRequest) =>
@@ -108,15 +116,15 @@ export const entriesApi = {
   saveDraft: (id: string, data: EntryDraftSave) =>
     api.put<EntryDraftSaveResult>(`/entries/${id}/draft`, data),
   commit: (id: string, clientId: string) =>
-    api.post<Entry>(`/entries/${id}/commit`, { client_id: clientId }),
-  remove: (id: string) => api.delete(`/entries/${id}`),
+    api.post<Entry>(`/entries/${id}/commit`, { client_id: clientId }).then(notifyJournalsChanged),
+  remove: (id: string) => api.delete(`/entries/${id}`).then(notifyJournalsChanged),
   countDeleted: () => api.get<BinCountResponse>('/entries/bin/count'),
   listDeleted: () => api.get<BinEntry[]>('/entries/bin'),
   restore: (id: string, data: EntryRestoreRequest) =>
-    api.post<Entry>(`/entries/${id}/restore`, data),
+    api.post<Entry>(`/entries/${id}/restore`, data).then(notifyJournalsChanged),
   purge: (id: string) => api.delete(`/entries/${id}/purge`),
   move: (id: string, journalId: string) =>
-    api.patch<Entry>(`/entries/${id}/move`, { journal_id: journalId }),
+    api.patch<Entry>(`/entries/${id}/move`, { journal_id: journalId }).then(notifyJournalsChanged),
   search: ({ limit, offset, ...filter }: EntrySearchParams) =>
     api.post<Entry[]>('/entries/search', filter, { params: { limit, offset } }),
   listVersions: (entryId: string) =>
