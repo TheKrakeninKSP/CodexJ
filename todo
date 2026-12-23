@@ -126,6 +126,7 @@ Release 2.3
 -- yt-dlp autoupdate (security tho?)
 -- power user text commands in the editor
 [DONE] -- user stats screen
+-- full-text search matches the raw stored body (TipTap HTML / old Quill Delta JSON), so markup words like "strong" or "insert" give false hits -- keep a plain-text copy of each entry's body for search (workspace overview + journal search)
 
 ----------------------------------------------------------------------------------------------------------
 ----------------------------------------------------------------------------------------------------------
