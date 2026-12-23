@@ -458,6 +458,7 @@ export interface EntrySearchParams {
   q?: string
   name?: string
   journal_id?: string
+  workspace_id?: string
   tags?: string[]
   tag_mode?: TagMode
   from_date?: string

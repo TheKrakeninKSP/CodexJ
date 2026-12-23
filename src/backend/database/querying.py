@@ -458,6 +458,10 @@ def search_entries(
             statement = statement.where(
                 EntryModel.journal_id == search_filter.journal_id
             )
+        if search_filter.workspace_id is not None:
+            statement = statement.where(
+                JournalModel.workspace_id == search_filter.workspace_id
+            )
         if search_filter.tags:
             tag_clauses = [EntryModel.tags.like(f'%"{tag}"%') for tag in search_filter.tags]
             if search_filter.tag_mode == "any":

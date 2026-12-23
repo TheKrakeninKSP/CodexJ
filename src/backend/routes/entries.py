@@ -55,6 +55,7 @@ from backend.models.entry import (
 from backend.type_defs import MediaType, id_type
 from backend.utils.auth import (
     assert_journal_access,
+    assert_workspace_owner,
     get_current_user,
     require_privileged_mode,
 )
@@ -205,11 +206,14 @@ async def search_entries(
         raise HTTPException(400, "Invalid date range: 'from' must be <= 'to'")
     if search_filter.journal_id is not None:
         assert_journal_access(search_filter.journal_id, user.id)
+    if search_filter.workspace_id is not None:
+        assert_workspace_owner(search_filter.workspace_id, user.id)
     entries = search_entry_records(
         user_id=user.id,
         search_filter=EntrySearch(
             q=search_query,
             journal_id=search_filter.journal_id,
+            workspace_id=search_filter.workspace_id,
             tags=search_filter.tags,
             tag_mode=search_filter.tag_mode,
             name=search_filter.name,

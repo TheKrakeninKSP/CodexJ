@@ -114,6 +114,7 @@ class EntryUpdateRequest(BaseModel):
 class EntrySearchRequest(BaseModel):
     q: Optional[str] = None
     journal_id: Optional[id_type] = None
+    workspace_id: Optional[id_type] = None
     tags: Optional[list[tag_type]] = None
     # "all": entry must have every tag (AND); "any": at least one (OR)
     tag_mode: Literal["all", "any"] = "all"
@@ -125,6 +126,7 @@ class EntrySearchRequest(BaseModel):
 class EntrySearch(BaseModel):
     q: Optional[str] = None
     journal_id: Optional[id_type] = None
+    workspace_id: Optional[id_type] = None
     tags: Optional[list[tag_type]] = None
     # "all": entry must have every tag (AND); "any": at least one (OR)
     tag_mode: Literal["all", "any"] = "all"

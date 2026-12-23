@@ -867,3 +867,47 @@ async def test_purge_entry_with_versions(client, make_journal, enable_privileged
     assert (await client.delete(f"/entries/{entry_id}")).status_code == 204
     assert (await client.delete(f"/entries/{entry_id}/purge")).status_code == 204
     assert (await client.get(f"/entries/{entry_id}")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_search_entries_scoped_to_workspace(
+    client, make_workspace, make_journal, make_alternate_workspace
+):
+    other_journal = await client.post(
+        f"/workspaces/{make_workspace}/journals", json={"name": "Second"}
+    )
+    elsewhere_journal = await client.post(
+        f"/workspaces/{make_alternate_workspace}/journals", json={"name": "Elsewhere"}
+    )
+    ids = {}
+    for key, journal_id in (
+        ("first", make_journal),
+        ("second", other_journal.json()["id"]),
+        ("elsewhere", elsewhere_journal.json()["id"]),
+    ):
+        res = await client.post(
+            f"/journals/{journal_id}/entries",
+            json={
+                "name": f"wsscope {key}",
+                "body": {"ops": [{"insert": "x\n"}]},
+                "tags": [],
+            },
+        )
+        assert res.status_code == 201
+        ids[key] = res.json()["id"]
+
+    res = await client.post(
+        "/entries/search",
+        json=EntrySearchRequest(q="wsscope", workspace_id=make_workspace).model_dump(),
+    )
+    assert res.status_code == 200
+    assert {e["id"] for e in res.json()} == {ids["first"], ids["second"]}
+
+
+@pytest.mark.asyncio
+async def test_search_entries_denies_foreign_workspace(client, make_invalid_id):
+    res = await client.post(
+        "/entries/search",
+        json=EntrySearchRequest(q="anything", workspace_id=make_invalid_id).model_dump(),
+    )
+    assert res.status_code == 404
