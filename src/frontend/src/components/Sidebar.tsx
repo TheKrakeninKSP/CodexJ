@@ -199,7 +199,7 @@ export default function Sidebar({ mobileOpen = false }: SidebarProps) {
     setJournalError('')
     try {
       const r = await journalsApi.create(activeWorkspace.id, newJName.trim())
-      setJournals([...journals, r.data])
+      setJournals([r.data, ...journals])
       setActiveJournal(r.data)
       setNewJName('')
       setShowNewJInput(false)

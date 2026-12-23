@@ -303,6 +303,23 @@ def get_journals_by_workspace_id(
         return list(session.scalars(statement).all())
 
 
+def get_last_entry_update_by_journal(
+    journal_ids: Iterable[id_type],
+) -> dict[id_type, datetime]:
+    """Latest updated_at among each journal's live (unbinned) entries; journals
+    without any are absent."""
+    ids = list(journal_ids)
+    if not ids:
+        return {}
+    with Session() as session:
+        rows = session.execute(
+            select(EntryModel.journal_id, func.max(EntryModel.updated_at))
+            .where(EntryModel.journal_id.in_(ids), EntryModel.is_deleted.is_(False))
+            .group_by(EntryModel.journal_id)
+        ).all()
+        return {journal_id: latest for journal_id, latest in rows if latest}
+
+
 def set_journal_deleted_at(journal_id: id_type, deleted_at: datetime | None) -> None:
     with Session() as session:
         journal = session.get(JournalModel, journal_id)

@@ -242,3 +242,31 @@ async def test_journal_functions_as_alternate_user(
     )
     assert move_res.status_code == 403
     assert "privileged mode required" in move_res.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_list_journals_sorted_by_date_modified(client, make_workspace):
+    workspace_id = make_workspace
+    ids = []
+    for name in ("Old", "Middle", "New"):
+        res = await client.post(
+            f"/workspaces/{workspace_id}/journals", json={"name": name}
+        )
+        assert res.status_code == 201
+        ids.append(res.json()["id"])
+    old_id, middle_id, new_id = ids
+
+    # Newest created first while none has entries.
+    res = await client.get(f"/workspaces/{workspace_id}/journals")
+    assert [j["id"] for j in res.json()] == [new_id, middle_id, old_id]
+
+    # Writing in the oldest journal makes it the most recently modified.
+    entry = await client.post(
+        f"/journals/{old_id}/entries",
+        json={"name": "e", "body": {"ops": [{"insert": "x\n"}]}, "tags": []},
+    )
+    assert entry.status_code == 201
+    res = await client.get(f"/workspaces/{workspace_id}/journals")
+    listed = res.json()
+    assert [j["id"] for j in listed] == [old_id, new_id, middle_id]
+    assert listed[0]["updated_at"] >= listed[0]["created_at"]

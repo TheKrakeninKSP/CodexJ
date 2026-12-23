@@ -1,9 +1,12 @@
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException
 
 from backend.database.querying import (
     create_journal,
     get_journal_by_id,
     get_journals_by_workspace_id,
+    get_last_entry_update_by_journal,
 )
 from backend.database.querying import move_journal as move_journal_record
 from backend.database.querying import (
@@ -32,14 +35,22 @@ from backend.utils.data_management import (
 router = APIRouter(prefix="/workspaces", tags=["journals"])
 
 
-def _fmt(journal: JournalModel, workspace_name: str) -> JournalOut:
+def _utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+
+
+def _fmt(
+    journal: JournalModel, workspace_name: str, updated_at: datetime | None = None
+) -> JournalOut:
+    created_at = _utc(journal.created_at)
     return JournalOut(
         id=journal.id,
         workspace_id=journal.workspace_id,
         name=journal.name,
         description=journal.description,
         workspace_name=workspace_name,
-        created_at=journal.created_at,
+        created_at=created_at,
+        updated_at=max(created_at, _utc(updated_at)) if updated_at else created_at,
     )
 
 
@@ -55,11 +66,14 @@ async def list_journals(
     workspace_id: id_type,
     user: UserModel = Depends(get_current_user),
 ):
+    """Most recently modified first: a journal's date modified is its latest
+    entry edit, or its creation if it has no entries."""
     workspace = assert_workspace_owner(workspace_id, user.id)
-    return [
-        _fmt(journal, workspace.name)
-        for journal in get_journals_by_workspace_id(workspace.id)
-    ]
+    journals = get_journals_by_workspace_id(workspace.id)
+    last_edit = get_last_entry_update_by_journal(j.id for j in journals)
+    out = [_fmt(j, workspace.name, last_edit.get(j.id)) for j in journals]
+    out.sort(key=lambda j: j.updated_at or j.created_at, reverse=True)
+    return out
 
 
 @router.get("/{workspace_id}/journals/{journal_id}")

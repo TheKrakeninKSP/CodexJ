@@ -39,6 +39,8 @@ class JournalOut(BaseModel):
     description: Optional[str] = None
     workspace_name: str
     created_at: datetime
+    # Latest edit to any of its live entries, else created_at.
+    updated_at: Optional[datetime] = None
 
 
 class JournalRestoreOut(BaseModel):
