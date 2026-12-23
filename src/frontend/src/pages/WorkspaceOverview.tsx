@@ -98,8 +98,8 @@ export default function WorkspaceOverview() {
       <h1 className={styles.heading}>{activeWorkspace.name}</h1>
       <div className={styles.searchRow}>
         <input
-          className={`input ${styles.searchInput}`}
-          type="search"
+          className={`input input-rounded ${styles.searchInput}`}
+          type="text"
           placeholder="Search entries in this workspace"
           aria-label="Search entries in this workspace"
           value={search}
